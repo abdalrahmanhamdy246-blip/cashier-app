@@ -415,7 +415,6 @@
 
   /* ---------------- checkout ---------------- */
   function openPaySheet() {
-    if (!State.shift) { openShiftSheet(); return; }
     var t = cartTotals();
     var customers = State.customers.slice().sort(function (a, b) { return (b.balance || 0) - (a.balance || 0); });
     openSheet(
@@ -499,11 +498,10 @@
   async function commitSale(opts) {
     var t = cartTotals();
     if (!t.qty) return;
-    if (!State.shift) { toast('افتح وردية الأول'); return; }
     State.settings.counter = (State.settings.counter || 1000) + 1;
     var sale = {
       id: uid('sale'), no: State.settings.counter, ts: Date.now(),
-      shiftId: State.shift.id, cashier: State.settings.cashierName,
+      shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName,
       items: State.cart.map(function (l) {
         return {
           productId: l.productId, name: l.name, qty: l.qty, price: l.price,
@@ -1141,10 +1139,9 @@
     $('#paySave').addEventListener('click', async function () {
       var amt = parseFloat($('#payAmt').value || 0) || 0;
       if (amt <= 0) { toast('اكتب المبلغ'); return; }
-      if (!State.shift) { toast('افتح وردية الأول'); return; }
       await Store.put('payments', {
         id: uid('pay'), ts: Date.now(), customerId: c.id, customerName: c.name,
-        amount: amt, method: method, shiftId: State.shift.id, cashier: State.settings.cashierName
+        amount: amt, method: method, shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName
       });
       c.balance = Math.round((customerBalance(c) - amt) * 100) / 100;
       await Store.localPut('customers', c);
@@ -1170,30 +1167,75 @@
     State.payments.forEach(function (p) {
       if (p.shiftId === shift.id && p.method === 'cash') out.paymentsCash += p.amount;
     });
-    out.expected = Math.round((shift.openingCash + out.cashSales - out.returnsCash + out.paymentsCash) * 100) / 100;
+    out.expected = Math.round(((Number(shift.openingCash) || 0) + out.cashSales - out.returnsCash + out.paymentsCash) * 100) / 100;
+    return out;
+  }
+
+  function dtLocal(ts) {
+    var d = new Date(ts), p = function (n) { return ('0' + n).slice(-2); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  function unassignedTotals(from, to) {
+    var out = { count: 0, total: 0, cash: 0 };
+    State.sales.forEach(function (s) {
+      if (s.shiftId) return;
+      if (from != null && (s.ts < from || s.ts >= to)) return;
+      out.count++; out.total += s.total;
+      if (s.method === 'cash') out.cash += s.total;
+    });
     return out;
   }
 
   function openShiftSheet() {
-    if (State.shift) { closeShiftSheet(); return; }
+    var nowVal = dtLocal(Date.now());
+    var active = State.shift;
     openSheet(
       '<div class="sheet-head"><h3>فتح وردية</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
+      (active ? '<p class="tiny" style="margin-top:0;color:var(--warn)">فيه وردية مفتوحة (' + esc(active.cashier) + '). لو فتحت واحدة جديدة، القديمة هتتقفل عند نفس وقت البداية الجديد.</p>' : '') +
       '<div class="field"><label>اسم الكاشير</label><input id="shCashier" value="' + esc(State.settings.cashierName) + '" /></div>' +
-      '<div class="field"><label>النقدية في الدرج دلوقتي (بداية الوردية)</label><input id="shOpening" inputmode="decimal" value="0" /></div>' +
-      '<p class="tiny muted">الوردية هي اللي بتخليك تعرف آخر اليوم الفرق بين النقدية اللي في الدرج والمفروض تكون.</p>' +
-      '</div><div class="sheet-foot"><button class="btn wide" id="shOpen">ابدأ الوردية</button></div>'
+      '<div class="field"><label>وقت بداية الوردية</label><input id="shStart" type="datetime-local" value="' + nowVal + '" /></div>' +
+      '<div class="quick-amt" style="margin-bottom:10px">' +
+      '<button data-start="now">الآن</button>' +
+      '<button data-start="-60">قبل ساعة</button>' +
+      '<button data-start="day">بداية اليوم</button>' +
+      '</div>' +
+      '<div class="field"><label>النقدية في الدرج في البداية</label><input id="shOpening" inputmode="decimal" value="0" /></div>' +
+      '<p class="tiny muted">الوردية اختيارية — البيع شغال حتى لو مفتحتش وردية، بس الفواتير وقتها بتتحسب «بدون وردية».</p>' +
+      '</div>' +
+      '<div class="sheet-foot"><button class="btn wide" id="shOpen">ابدأ الوردية</button></div>'
     );
+    $$('[data-start]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var v = b.dataset.start;
+        var ts = Date.now();
+        if (v === '-60') ts -= 3600e3;
+        if (v === 'day') ts = startOfDay();
+        $('#shStart').value = dtLocal(ts);
+      });
+    });
     $('#shOpen').addEventListener('click', async function () {
-      var cashier = $('#shCashier').value.trim() || 'كاشير';
+      var cashier = $('#shCashier').value.trim() || State.settings.cashierName || 'كاشير';
+      var startVal = $('#shStart').value;
+      var startedAt = startVal ? new Date(startVal).getTime() : Date.now();
+      if (!startedAt || isNaN(startedAt)) startedAt = Date.now();
       var opening = parseFloat($('#shOpening').value || 0) || 0;
+      if (State.shift) {
+        var prev = State.shift;
+        prev.closedAt = Math.max(startedAt, (Number(prev.openedAt) || 0) + 60000);
+        prev.countedCash = null;
+        prev.expectedCash = shiftTotals(prev).expected;
+        prev.autoClosed = true;
+        await Store.put('shifts', prev);
+      }
       await Store.put('shifts', {
-        id: uid('shift'), cashier: cashier, openedAt: Date.now(), openingCash: opening,
+        id: uid('shift'), cashier: cashier, openedAt: startedAt, openingCash: opening,
         closedAt: null, countedCash: null, expectedCash: null, diff: null
       });
       await saveSettings({ cashierName: cashier });
       await reload(); renderAll(); closeSheet();
-      toast('الوردية بدأت — بالتوفيق');
+      toast('الوردية بدأت ' + arTime(startedAt));
     });
   }
 
@@ -1205,6 +1247,7 @@
       '<div class="sheet-head"><h3>تقفيل الوردية</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
       '<div class="card" style="margin-bottom:10px">' +
+      '<div class="stats-line"><span>الكاشير</span><b>' + esc(shift.cashier) + '</b></div>' +
       '<div class="stats-line"><span>بدأت</span><b>' + arTime(shift.openedAt) + '</b></div>' +
       '<div class="stats-line"><span>نقدية البداية</span><b>' + money(shift.openingCash) + '</b></div>' +
       '<div class="stats-line"><span>مبيعات كاش</span><b>' + money(t.cashSales) + '</b></div>' +
@@ -1214,6 +1257,7 @@
       '<div class="stats-line"><span>دفعات آجل (كاش)</span><b>+' + money(t.paymentsCash) + '</b></div>' +
       '<div class="stats-line"><span><b>المفروض في الدرج</b></span><b style="color:var(--brand)">' + money(t.expected) + '</b></div>' +
       '</div>' +
+      '<div class="field"><label>وقت التقفيل</label><input id="shEnd" type="datetime-local" value="' + dtLocal(Date.now()) + '" /></div>' +
       '<div class="field"><label>النقدية اللي عدّيتها في الدرج</label><input id="shCounted" inputmode="decimal" placeholder="0" /></div>' +
       '<div class="card" id="shDiff" style="text-align:center"><span class="k tiny muted">الفرق</span><div class="big-num">—</div></div>' +
       '</div><div class="sheet-foot"><button class="btn wide" id="shClose">تقفيل الوردية</button></div>'
@@ -1229,7 +1273,10 @@
     refresh();
     $('#shClose').addEventListener('click', async function () {
       var counted = parseFloat($('#shCounted').value || 0) || 0;
-      shift.closedAt = Date.now();
+      var endVal = $('#shEnd').value;
+      var endedAt = endVal ? new Date(endVal).getTime() : Date.now();
+      if (!endedAt || isNaN(endedAt)) endedAt = Date.now();
+      shift.closedAt = endedAt;
       shift.countedCash = counted;
       shift.expectedCash = t.expected;
       shift.diff = Math.round((counted - t.expected) * 100) / 100;
@@ -1242,33 +1289,120 @@
 
   function renderShiftCard() {
     var box = $('#shiftCard');
+    if (!box) return;
     var s = State.shift;
     var pill = $('#shiftPill');
-    if (!s) {
-      pill.className = 'shift-pill off';
-      pill.textContent = 'مفيش وردية — افتح';
-      var last = State.shifts.filter(function (x) { return x.closedAt; }).sort(function (a, b) { return b.closedAt - a.closedAt; })[0];
-      box.innerHTML = '<span class="k tiny muted">الوردية</span><div class="big-num" style="color:var(--danger)">مقفولة</div>' +
-        '<p class="tiny muted">لازم تفتح وردية قبل ما تبيع، عشان تقفيل الصندوق في آخر اليوم يبقى مظبوط.</p>' +
-        '<button class="btn wide" id="shiftOpenBtn">فتح وردية</button>' +
-        (last ? '<div class="stats-line" style="margin-top:10px"><span>آخر وردية (' + last.cashier + ')</span><b>' +
-          (last.diff === 0 ? 'مطابق' : (last.diff > 0 ? 'زيادة ' : 'عجز ') + money(Math.abs(last.diff))) + '</b></div>' : '');
-      $('#shiftOpenBtn').addEventListener('click', openShiftSheet);
-      return;
+    if (pill) {
+      pill.className = s ? 'shift-pill' : 'shift-pill off';
+      pill.textContent = s ? ('وردية ' + esc(s.cashier) + ' · ' + arTime(s.openedAt)) : 'بدون وردية';
     }
-    var t = shiftTotals(s);
-    pill.className = 'shift-pill';
-    pill.textContent = 'الوردية مفتوحة · ' + arTime(s.openedAt);
-    box.innerHTML = '<span class="k tiny muted">الوردية الحالية — ' + esc(s.cashier) + '</span>' +
-      '<div class="big-num">' + money(t.total) + '</div>' +
-      '<div class="tiny muted">' + t.count + ' فاتورة · بدأت ' + arTime(s.openedAt) + '</div>' +
-      '<div class="stats-line" style="margin-top:8px"><span>نقدية البداية</span><b>' + money(s.openingCash) + '</b></div>' +
+
+    var todayShifts = State.shifts.filter(function (x) {
+      return (Number(x.openedAt) || 0) >= startOfDay() || !x.closedAt;
+    }).sort(function (x, y) { return (Number(y.openedAt) || 0) - (Number(x.openedAt) || 0); });
+    var un = unassignedTotals(startOfDay(), startOfDay() + 864e5);
+
+    var html = '';
+    if (s) {
+      var t = shiftTotals(s);
+      html += '<span class="k tiny muted">الوردية المفتوحة</span>' +
+        '<div class="big-num">' + money(t.total) + '</div>' +
+        '<div class="tiny muted">' + esc(s.cashier) + ' · بدأت ' + arTime(s.openedAt) + ' · ' + t.count + ' فاتورة</div>' +
+        '<div class="stats-line" style="margin-top:8px"><span>المفروض في الدرج</span><b style="color:var(--brand)">' + money(t.expected) + '</b></div>' +
+        '<div style="display:flex;gap:8px;margin-top:10px">' +
+        '<button class="btn" id="shiftCloseBtn" style="flex:1">تقفيل الوردية</button>' +
+        '<button class="btn ghost" id="shiftNewBtn" style="flex:1">وردية جديدة</button></div>';
+    } else {
+      html += '<span class="k tiny muted">الوردية</span>' +
+        '<div style="font-weight:800;font-size:16px;margin:2px 0 4px">مفيش وردية مفتوحة</div>' +
+        '<p class="tiny muted" style="margin:0 0 10px">البيع شغال عادي. افتح وردية وقت ما تحب عشان تقفيل الصندوق يبقى مظبوط.</p>' +
+        '<button class="btn wide" id="shiftOpenBtn">فتح وردية</button>';
+    }
+
+    if (todayShifts.length) {
+      html += '<div class="section-head" style="margin:14px 0 6px"><span>ورديات النهاردة</span><span class="muted tiny">' + todayShifts.length + '</span></div>';
+      html += todayShifts.map(function (x) {
+        var tt = shiftTotals(x);
+        var open = !x.closedAt;
+        var diffTxt = open ? '<span class="badge ok">مفتوحة</span>'
+          : (x.diff == null ? '<span class="badge gray">بدون عدّ</span>'
+            : (Math.abs(x.diff) < 0.01 ? '<span class="badge ok">مطابق</span>'
+              : '<span class="badge ' + (x.diff < 0 ? 'out' : 'low') + '">' + (x.diff > 0 ? '+' : '') + num(x.diff) + '</span>'));
+        return '<div class="row" data-shift="' + x.id + '" style="padding:8px 10px">' +
+          '<div class="grow"><div class="n" style="font-size:13px">' + esc(x.cashier) + ' ' + diffTxt + '</div>' +
+          '<div class="m">' + arTime(x.openedAt) + ' → ' + (open ? 'الآن' : arTime(x.closedAt)) + ' · ' + tt.count + ' فاتورة' + (x.autoClosed ? ' · اتقفلت تلقائي' : '') + '</div></div>' +
+          '<div class="end"><b>' + money(tt.total) + '</b><span class="m">' + money(tt.expected) + '</span></div></div>';
+      }).join('');
+    }
+    if (un.count) {
+      html += '<div class="stats-line" style="margin-top:6px"><span>فواتير بدون وردية النهاردة</span><b>' + un.count + ' · ' + money(un.total) + '</b></div>';
+    }
+    box.innerHTML = html;
+
+    if ($('#shiftOpenBtn')) $('#shiftOpenBtn').addEventListener('click', openShiftSheet);
+    if ($('#shiftCloseBtn')) $('#shiftCloseBtn').addEventListener('click', closeShiftSheet);
+    if ($('#shiftNewBtn')) $('#shiftNewBtn').addEventListener('click', openShiftSheet);
+    $$('[data-shift]').forEach(function (el) {
+      el.addEventListener('click', function () { openShiftDetail(el.dataset.shift); });
+    });
+  }
+
+  function openShiftDetail(id) {
+    var x = State.shifts.filter(function (s) { return s.id === id; })[0];
+    if (!x) return;
+    var t = shiftTotals(x);
+    var open = !x.closedAt;
+    openSheet(
+      '<div class="sheet-head"><h3>وردية ' + esc(x.cashier) + '</h3><button class="close" data-close="1">✕</button></div>' +
+      '<div class="sheet-body">' +
+      '<div class="card">' +
+      '<div class="stats-line"><span>البداية</span><b>' + arDate(x.openedAt) + ' ' + arTime(x.openedAt) + '</b></div>' +
+      '<div class="stats-line"><span>النهاية</span><b>' + (open ? 'مفتوحة' : arDate(x.closedAt) + ' ' + arTime(x.closedAt)) + '</b></div>' +
+      '<div class="stats-line"><span>نقدية البداية</span><b>' + money(x.openingCash) + '</b></div>' +
+      '<div class="stats-line"><span>فواتير</span><b>' + t.count + ' · ' + money(t.total) + '</b></div>' +
       '<div class="stats-line"><span>كاش</span><b>' + money(t.cashSales) + '</b></div>' +
       '<div class="stats-line"><span>محفظة</span><b>' + money(t.walletSales) + '</b></div>' +
       '<div class="stats-line"><span>آجل</span><b>' + money(t.creditSales) + '</b></div>' +
-      '<div class="stats-line"><span>المفروض في الدرج</span><b style="color:var(--brand)">' + money(t.expected) + '</b></div>' +
-      '<button class="btn wide" id="shiftCloseBtn" style="margin-top:10px">تقفيل الوردية</button>';
-    $('#shiftCloseBtn').addEventListener('click', closeShiftSheet);
+      '<div class="stats-line"><span>مرتجعات كاش</span><b>−' + money(t.returnsCash) + '</b></div>' +
+      '<div class="stats-line"><span>المفروض في الدرج</span><b>' + money(t.expected) + '</b></div>' +
+      (x.countedCash != null ? '<div class="stats-line"><span>المعدود</span><b>' + money(x.countedCash) + '</b></div>' : '') +
+      (x.diff != null ? '<div class="stats-line"><span>الفرق</span><b style="color:' + (Math.abs(x.diff) < 0.01 ? 'var(--ok)' : 'var(--danger)') + '">' + (x.diff > 0 ? '+' : '') + money(x.diff) + '</b></div>' : '') +
+      '</div></div>' +
+      '<div class="sheet-foot">' + (open ? '<button class="btn wide" id="sdClose">تقفيل الوردية دي</button>' : '<button class="btn ghost wide" data-close="1">تمام</button>') + '</div>'
+    );
+    if (open && $('#sdClose')) $('#sdClose').addEventListener('click', function () {
+      if (State.shift && State.shift.id === x.id) { closeSheet(); closeShiftSheet(); }
+      else { State.shift = x; closeSheet(); closeShiftSheet(); }
+    });
+  }
+
+  function renderShiftBreakdown(from, to) {
+    var box = $('#shiftBreakdown');
+    if (!box) return;
+    var list = State.shifts.filter(function (s) {
+      return (Number(s.openedAt) || 0) >= from && (Number(s.openedAt) || 0) < to;
+    }).sort(function (a, b) { return (Number(b.openedAt) || 0) - (Number(a.openedAt) || 0); });
+    var un = unassignedTotals(from, to);
+    var totalSales = 0, totalCash = 0;
+    var rows = list.map(function (x) {
+      var t = shiftTotals(x);
+      totalSales += t.total; totalCash += t.cashSales;
+      return '<div class="row" data-shift="' + x.id + '" style="padding:8px 10px">' +
+        '<div class="grow"><div class="n" style="font-size:13px">' + esc(x.cashier) + (x.closedAt ? '' : ' <span class="badge ok">مفتوحة</span>') + '</div>' +
+        '<div class="m">' + arTime(x.openedAt) + ' → ' + (x.closedAt ? arTime(x.closedAt) : 'الآن') + ' · ' + t.count + ' فاتورة' +
+        (x.diff != null ? ' · فرق ' + (x.diff > 0 ? '+' : '') + num(x.diff) : '') + '</div></div>' +
+        '<div class="end"><b>' + money(t.total) + '</b><span class="m">كاش ' + money(t.cashSales) + '</span></div></div>';
+    }).join('');
+    if (un.count) {
+      rows += '<div class="row" style="padding:8px 10px"><div class="grow"><div class="n" style="font-size:13px">بدون وردية</div>' +
+        '<div class="m">' + un.count + ' فاتورة</div></div><div class="end"><b>' + money(un.total) + '</b>' +
+        '<span class="m">كاش ' + money(un.cash) + '</span></div></div>';
+    }
+    box.innerHTML = (rows || '<div class="empty">مفيش ورديات في الفترة دي</div>') +
+      '<div class="stats-line" style="margin-top:8px"><span><b>إجمالي الفترة</b></span><b>' + money(totalSales + un.total) + '</b></div>';
+    $$('#shiftBreakdown [data-shift]').forEach(function (el) {
+      el.addEventListener('click', function () { openShiftDetail(el.dataset.shift); });
+    });
   }
 
   /* ================= RETURNS ================= */
@@ -1359,11 +1493,10 @@
     $('#retSave').addEventListener('click', async function () {
       var t = total();
       if (t <= 0) { toast('حدد كمية'); return; }
-      if (!State.shift) { toast('افتح وردية الأول'); return; }
       var refund = $('#retRefund').value;
       var ret = {
         id: uid('ret'), ts: Date.now(), saleId: sale.id, saleNo: sale.no,
-        shiftId: State.shift.id, cashier: State.settings.cashierName,
+        shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName,
         reason: $('#retReason').value, refundMethod: refund, total: t,
         items: items.filter(function (i) { return i.qty > 0; }).map(function (i) {
           return { productId: i.productId, name: i.name, qty: i.qty, price: i.price };
@@ -1466,6 +1599,7 @@
       '<div class="stats-line"><span>دفعات آجل اتحصلت</span><b style="color:var(--ok)">' + money(d.paymentsTotal) + '</b></div>' +
       '<div class="stats-line"><span>تكلفة البضاعة المتباعة</span><b>' + money(d.cogs) + '</b></div>';
 
+    renderShiftBreakdown(d.from, d.to);
     var top = d.byProduct.slice(0, 10);
     $('#topItems').innerHTML = top.length ? top.map(function (i) {
       return '<div class="row" style="padding:8px 10px"><div class="grow"><div class="n" style="font-size:13px">' + esc(i.name) + '</div>' +
@@ -1825,7 +1959,7 @@
   function renderAll() {
     $('#shopName').textContent = State.settings.shopName || 'المحل';
     $('#cashierLine').textContent = (State.shift ? State.shift.cashier : State.settings.cashierName || 'كاشير') +
-      (State.shift ? ' · وردية مفتوحة' : ' · مفيش وردية');
+      (State.shift ? ' · وردية مفتوحة' : ' · بدون وردية');
     renderQuick(); renderCart();
     renderShiftCard(); renderStock(); renderCredit(); renderReports(); renderSettings();
   }
@@ -1947,10 +2081,6 @@
       var st = syncState();
       if (st && !st.signedIn) {
         setTimeout(function () { openSignInSheet(true); }, 500);
-      } else if (!State.shift) {
-        setTimeout(function () {
-          if (!State.shift) openShiftSheet();
-        }, 600);
       }
       window.POSApp = { State: State, receiptHTML: receiptHTML, printReceipt: printReceipt, Store: Store, refresh: renderAll };
       if ('serviceWorker' in navigator) {
