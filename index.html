@@ -382,12 +382,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
         </div>
       </div>
       <div class="section-head"><span>أكتر من كاشير</span></div>
-      <div class="card">
-        <p class="tiny muted" style="margin-top:0">التطبيق دلوقتي بيشتغل على الجهاز ده لوحده. عشان كاشيرين على جهازين
-        يشوفوا نفس المخزون ونفس الفواتير، محتاجين قاعدة بيانات أونلاين (Supabase ببلاش):
-        تعمل حساب بإيميلك، تشغّل الجداول الجاهزة، وبعدها نسطّر سطر واحد في الكود ونربّط التطبيق — من غير ما نعيد بناء أي حاجة.</p>
-        <div class="stats-line"><span>طبقة البيانات</span><b id="adapterMode">محلية (localStorage)</b></div>
-      </div>
+      <div class="card" id="onlineCard"></div>
       <div class="section-head"><span>البيانات</span></div>
       <div class="card">
         <div class="stats-line"><span>وضع التخزين</span><b id="storageMode">الجهاز</b></div>

@@ -1671,6 +1671,86 @@
   }
 
   /* ================= SETTINGS / BACKUP ================= */
+  /* ================= ONLINE ================= */
+  function syncState() {
+    var ad = Store.adapter;
+    return (ad && ad.id === 'sync') ? ad.state : null;
+  }
+
+  function renderOnlineCard() {
+    var box = $('#onlineCard');
+    if (!box) return;
+    var st = syncState();
+    if (!st) {
+      box.innerHTML = '<span class="k tiny muted">وضع التشغيل</span>' +
+        '<div style="font-weight:800;font-size:15px;margin:2px 0 6px">على الجهاز</div>' +
+        '<p class="tiny muted" style="margin:0">البيانات على الموبايل ده لوحده. عشان كاشيرين على جهازين يشوفوا نفس المخزون، لازم تسجيل دخول للمحل.</p>';
+      return;
+    }
+    if (!st.signedIn) {
+      box.innerHTML = '<span class="k tiny muted">وضع التشغيل</span>' +
+        '<div style="font-weight:800;font-size:15px;margin:2px 0 6px;color:var(--danger)">مش داخل</div>' +
+        '<p class="tiny muted" style="margin:0 0 10px">سجّل دخول مرة واحدة على الجهاز ده عشان تشتغل مع باقي الموبايلات على نفس المخزون.</p>' +
+        '<button class="btn wide" id="signInBtn">تسجيل الدخول للمحل</button>';
+      $('#signInBtn').addEventListener('click', openSignInSheet);
+      return;
+    }
+    var user = Store.adapter.client.user();
+    var pend = st.pending || 0;
+    box.innerHTML = '<span class="k tiny muted">وضع التشغيل</span>' +
+      '<div style="font-weight:800;font-size:15px;margin:2px 0 2px;color:var(--ok)">متصل بالمحل</div>' +
+      '<div class="tiny muted" style="margin-bottom:8px">' + esc(user && user.email ? user.email : '') + '</div>' +
+      '<div class="stats-line"><span>عمليات مستنية المزامنة</span><b style="color:' + (pend ? 'var(--warn)' : 'var(--ok)') + '">' + pend + '</b></div>' +
+      '<div class="stats-line"><span>آخر مزامنة</span><b>' + (st.lastPush ? arTime(st.lastPush) : '—') + '</b></div>' +
+      (st.error ? '<div class="stats-line"><span>آخر خطأ</span><b style="color:var(--danger);font-size:11px">' + esc(st.error).slice(0, 60) + '</b></div>' : '') +
+      '<div style="display:flex;gap:8px;margin-top:10px">' +
+      '<button class="btn soft" id="syncNowBtn" style="flex:1">مزامنة الآن</button>' +
+      '<button class="btn ghost" id="signOutBtn" style="flex:1">خروج</button></div>';
+    $('#syncNowBtn').addEventListener('click', function () {
+      toast('بجاري المزامنة…');
+      Store.adapter.syncNow().then(function () { renderOnlineCard(); toast('تمت المزامنة'); })
+        .catch(function (e) { toast(e.message || 'فشلت المزامنة'); renderOnlineCard(); });
+    });
+    $('#signOutBtn').addEventListener('click', function () {
+      openConfirm('خروج من المحل؟', 'البيانات اللي على الجهاز هتفضل موجودة، بس مش هتتزامن لحد ما تدخل تاني.', function () {
+        Store.adapter.signOut().then(function () { renderAll(); });
+      });
+    });
+  }
+
+  function openSignInSheet(firstRun) {
+    if (!syncState()) { toast('التطبيق مش متظبط على قاعدة أونلاين'); return; }
+    openSheet(
+      '<div class="sheet-head"><h3>الدخول للمحل</h3><button class="close" data-close="1">✕</button></div>' +
+      '<div class="sheet-body">' +
+      '<p class="tiny muted" style="margin-top:0">' + (firstRun
+        ? 'التطبيق متظبط على قاعدة أونلاين. سجّل دخول مرة واحدة على الجهاز ده.'
+        : 'اكتب بيانات الدخول اللي عملتها في Supabase، وكود المحل أول مرة بس.') + '</p>' +
+      '<div class="field"><label>الإيميل</label><input id="liEmail" type="email" autocomplete="username" inputmode="email" /></div>' +
+      '<div class="field"><label>الباسورد</label><input id="liPass" type="password" autocomplete="current-password" /></div>' +
+      '<div class="field"><label>كود المحل (أول مرة بس)</label><input id="liCode" autocapitalize="none" placeholder="٨ حروف" /></div>' +
+      '<div id="liErr" class="tiny" style="color:var(--danger);min-height:18px"></div>' +
+      '</div>' +
+      '<div class="sheet-foot"><button class="btn wide" id="liGo">دخول</button></div>'
+    );
+    $('#liGo').addEventListener('click', function () {
+      var email = $('#liEmail').value.trim();
+      var pass = $('#liPass').value;
+      var code = $('#liCode').value.trim();
+      if (!email || !pass) { $('#liErr').textContent = 'اكتب الإيميل والباسورد'; return; }
+      var btn = $('#liGo');
+      btn.disabled = true; btn.textContent = 'بيدخل…';
+      Store.adapter.signIn(email, pass, code).then(function () {
+        closeSheet();
+        renderAll();
+        toast('تم الدخول — المزامنة شغالة');
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = 'دخول';
+        $('#liErr').textContent = (e && e.message) ? e.message : 'الدخول فشل';
+      });
+    });
+  }
+
   function renderSettings() {
     $('#setShop').value = State.settings.shopName || '';
     $('#setCashier').value = State.settings.cashierName || '';
@@ -1681,6 +1761,7 @@
     if ($('#adapterMode')) $('#adapterMode').textContent = Store.mode() === 'supabase' ? 'Supabase (أونلاين)' : 'محلية (localStorage)';
     $('#statProducts').textContent = State.products.length;
     $('#statSales').textContent = State.sales.length;
+    renderOnlineCard();
   }
 
   function exportBackup() {
@@ -1863,7 +1944,10 @@
       bindEvents();
       renderAll();
       switchView('sale');
-      if (!State.shift) {
+      var st = syncState();
+      if (st && !st.signedIn) {
+        setTimeout(function () { openSignInSheet(true); }, 500);
+      } else if (!State.shift) {
         setTimeout(function () {
           if (!State.shift) openShiftSheet();
         }, 600);

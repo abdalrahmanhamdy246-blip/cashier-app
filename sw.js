@@ -1,5 +1,5 @@
 /* كاشير البقالة — service worker: يخلي التطبيق يفتح بدون نت */
-var CACHE = 'cashier-v5';
+var CACHE = 'cashier-v6';
 var SHELL = ['./', 'index.html', 'store.js', 'app.js', 'sync.js', 'config.js', 'qrcode.js', 'manifest.webmanifest',
   'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png', 'favicon-32.png'];
 
