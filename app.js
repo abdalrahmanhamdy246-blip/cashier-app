@@ -423,6 +423,28 @@
   }
   function stockValue(p) { return (p.stock || 0) * (p.buyPrice || 0); }
 
+
+  function renderStockSummary(list, q) {
+    var buy = 0, sell = 0, qty = 0;
+    list.forEach(function (p) {
+      buy += (p.buyPrice || 0) * (p.stock || 0);
+      sell += (p.sellPrice || 0) * (p.stock || 0);
+      qty += (p.stock || 0);
+    });
+    var names = { all: 'كل الأصناف', low: 'قليل المخزون', out: 'اللي خلص', expiry: 'قرب ينتهي', dead: 'مش بيتحرك' };
+    var scope = names[State.stockFilter] || 'كل الأصناف';
+    var profit = sell - buy;
+    $('#stockSummary').innerHTML =
+      '<div class="grid">' +
+      '<div><span class="k">إجمالي المخزون بسعر الشراء</span><b>' + money(buy) + '</b></div>' +
+      '<div><span class="k">إجمالي المخزون بسعر البيع</span><b>' + money(sell) + '</b></div>' +
+      '<div class="small"><span class="k">عدد الأصناف</span><b>' + list.length + '</b></div>' +
+      '<div class="small"><span class="k">إجمالي الكميات</span><b>' + num(qty) + '</b></div>' +
+      '</div>' +
+      '<div class="scope"><span>الحساب على: ' + scope + (q ? ' · بحث «' + esc(q) + '»' : '') + '</span>' +
+      '<span>لو اتباع كله: ' + money(profit) + '</span></div>';
+  }
+
   function renderStock() {
     var chips = [['all', 'الكل'], ['low', 'قليل المخزون'], ['out', 'خلص'], ['expiry', 'قرب ينتهي'], ['dead', 'مش بيتحرك']];
     $('#stockChips').innerHTML = chips.map(function (c) {
@@ -457,6 +479,8 @@
       if (ra !== rb) return ra - rb;
       return (a.name || '').localeCompare(b.name || '', 'ar');
     });
+
+    renderStockSummary(list, q);
 
     if (!list.length) { $('#stockList').innerHTML = '<div class="empty">مفيش أصناف هنا</div>'; return; }
     $('#stockList').innerHTML = list.map(function (p) {
