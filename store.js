@@ -82,6 +82,38 @@
     this._flush();
     return Promise.resolve(true);
   };
+  LocalAdapter.prototype.adjustStock = function (id, delta, buyPrice) {
+    var arr = this._db.products || [];
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i].id === id) {
+        arr[i].stock = Math.round((arr[i].stock + Number(delta || 0)) * 1000) / 1000;
+        if (buyPrice != null && Number(buyPrice) > 0) arr[i].buyPrice = Number(buyPrice);
+        arr[i].updatedAt = Date.now();
+        this._flush();
+        return Promise.resolve(arr[i]);
+      }
+    }
+    return Promise.resolve(null);
+  };
+  LocalAdapter.prototype.applyStockDelta = function (items) {
+    var arr = this._db.products || [];
+    (items || []).forEach(function (it) {
+      for (var i = 0; i < arr.length; i++) {
+        if (arr[i].id === it.productId) {
+          arr[i].stock = Math.round((arr[i].stock + Number(it.qty || 0)) * 1000) / 1000;
+          break;
+        }
+      }
+    });
+    this._flush();
+    return Promise.resolve(true);
+  };
+  LocalAdapter.prototype.localPut = function (c, doc) { return this.put(c, doc); };
+  LocalAdapter.prototype.replaceAll = function (c, docs) {
+    this._db[c] = (docs || []).slice();
+    this._flush();
+    return Promise.resolve(true);
+  };
   LocalAdapter.prototype.getMeta = function () { return Promise.resolve(this._db.meta); };
   LocalAdapter.prototype.setMeta = function (patch) {
     this._db.meta = Object.assign({}, this._db.meta, patch);
@@ -209,6 +241,10 @@
     put: function (c, doc) { return this.adapter.put(c, doc); },
     putMany: function (c, docs) { return this.adapter.putMany(c, docs); },
     remove: function (c, id) { return this.adapter.remove(c, id); },
+    adjustStock: function (id, delta, buyPrice) { return this.adapter.adjustStock(id, delta, buyPrice); },
+    applyStockDelta: function (items) { return this.adapter.applyStockDelta(items); },
+    localPut: function (c, doc) { return this.adapter.localPut ? this.adapter.localPut(c, doc) : this.adapter.put(c, doc); },
+    replaceAll: function (c, docs) { return this.adapter.replaceAll(c, docs); },
     getMeta: function () { return this.adapter.getMeta(); },
     setMeta: function (p) { return this.adapter.setMeta(p); },
     snapshot: function () { return this.adapter.snapshot(); },
@@ -225,4 +261,146 @@
     SupabaseAdapter: SupabaseAdapter,
     Store: Store
   };
+})(window);
+
+/* ============================================================
+   عميل Supabase: تسجيل الدخول + قراءة/كتابة REST + استدعاء الدوال
+   (بيستخدمه sync.js — مش بيكتب على الجهاز)
+   ============================================================ */
+(function (global) {
+  'use strict';
+  var POS = global.POSStore;
+
+  function SupabaseClient(opts) {
+    opts = opts || {};
+    this.url = String(opts.url || '').replace(/\/+$/, '');
+    this.key = opts.key || '';
+    this.sessionKey = opts.sessionKey || 'pos.session.v1';
+    this.session = null;
+  }
+
+  SupabaseClient.prototype.configured = function () {
+    return !!(this.url && this.key);
+  };
+
+  SupabaseClient.prototype._saveSession = function (s) {
+    this.session = s;
+    try {
+      if (s) localStorage.setItem(this.sessionKey, JSON.stringify(s));
+      else localStorage.removeItem(this.sessionKey);
+    } catch (e) {}
+  };
+
+  SupabaseClient.prototype.loadSession = function () {
+    try {
+      var raw = localStorage.getItem(this.sessionKey);
+      this.session = raw ? JSON.parse(raw) : null;
+    } catch (e) { this.session = null; }
+    return this.session;
+  };
+
+  SupabaseClient.prototype.user = function () {
+    return this.session && this.session.user ? this.session.user : null;
+  };
+
+  SupabaseClient.prototype._authHeaders = function () {
+    var t = this.session && this.session.access_token;
+    return {
+      'apikey': this.key,
+      'Authorization': 'Bearer ' + (t || this.key),
+      'Content-Type': 'application/json'
+    };
+  };
+
+  SupabaseClient.prototype.signIn = function (email, password) {
+    var self = this;
+    return fetch(this.url + '/auth/v1/token?grant_type=password', {
+      method: 'POST',
+      headers: { 'apikey': this.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: password })
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) throw new Error(j.error_description || j.msg || j.error || 'بيانات الدخول غلط');
+        self._saveSession(j);
+        return j;
+      });
+    });
+  };
+
+  SupabaseClient.prototype.refresh = function () {
+    var self = this;
+    if (!this.session || !this.session.refresh_token) return Promise.reject(new Error('مفيش جلسة'));
+    return fetch(this.url + '/auth/v1/token?grant_type=refresh_token', {
+      method: 'POST',
+      headers: { 'apikey': this.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: this.session.refresh_token })
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) throw new Error('انتهت الجلسة');
+        self._saveSession(j);
+        return j;
+      });
+    });
+  };
+
+  SupabaseClient.prototype.signOut = function () {
+    var self = this;
+    var done = function () { self._saveSession(null); };
+    if (!this.session) { done(); return Promise.resolve(); }
+    return fetch(this.url + '/auth/v1/logout', {
+      method: 'POST', headers: this._authHeaders()
+    }).catch(function () {}).then(done);
+  };
+
+  /* REST: GET /rest/v1/<table>?select=* */
+  SupabaseClient.prototype.select = function (table, query) {
+    return this._request('/rest/v1/' + table + '?select=*' + (query || ''));
+  };
+
+  SupabaseClient.prototype.upsert = function (table, rows) {
+    return this._request('/rest/v1/' + table, {
+      method: 'POST',
+      headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+      body: JSON.stringify(Array.isArray(rows) ? rows : [rows])
+    });
+  };
+
+  SupabaseClient.prototype.patch = function (table, id, patch) {
+    return this._request('/rest/v1/' + table + '?id=eq.' + encodeURIComponent(id), {
+      method: 'PATCH',
+      headers: { 'Prefer': 'return=minimal' },
+      body: JSON.stringify(patch)
+    });
+  };
+
+  SupabaseClient.prototype.rpc = function (fn, args) {
+    return this._request('/rest/v1/rpc/' + fn, {
+      method: 'POST',
+      body: JSON.stringify(args || {})
+    });
+  };
+
+  SupabaseClient.prototype._request = function (path, init) {
+    var self = this;
+    init = init || {};
+    init.headers = Object.assign({}, this._authHeaders(), init.headers || {});
+    return fetch(this.url + path, init).then(function (r) {
+      return r.text().then(function (txt) {
+        if (r.status === 401 && self.session && self.session.refresh_token) {
+          return self.refresh().then(function () { return self._request(path, init); });
+        }
+        if (!r.ok) {
+          var msg = txt;
+          try { var j = JSON.parse(txt); msg = j.message || j.hint || j.error_description || txt; } catch (e) {}
+          var err = new Error('HTTP ' + r.status + ': ' + msg);
+          err.status = r.status;
+          throw err;
+        }
+        if (!txt) return null;
+        try { return JSON.parse(txt); } catch (e) { return txt; }
+      });
+    });
+  };
+
+  POS.SupabaseClient = SupabaseClient;
 })(window);

@@ -242,6 +242,22 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 #scanner .frame{width:72%;aspect-ratio:1.4;border:2px solid #fff;border-radius:14px;margin:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.35)}
 #scanner .scan-close{align-self:flex-end;background:rgba(255,255,255,.15);color:#fff;border-radius:999px;padding:9px 16px;font-weight:700}
 
+#change-screen{
+  position:fixed;inset:0;z-index:95;display:none;flex-direction:column;align-items:center;justify-content:center;
+  gap:6px;background:radial-gradient(circle at 50% 18%,#12897c,#08302d 78%);color:#fff;text-align:center;padding:24px;
+}
+#change-screen.open{display:flex}
+#change-screen .cs-label{font-size:clamp(15px,4.4vw,22px);opacity:.92;font-weight:800;letter-spacing:.5px}
+#change-screen .cs-amount{
+  font-size:clamp(84px,26vw,190px);font-weight:900;line-height:.95;font-variant-numeric:tabular-nums;
+  letter-spacing:-3px;text-shadow:0 6px 30px rgba(0,0,0,.25);
+}
+#change-screen .cs-cur{font-size:clamp(18px,5vw,28px);opacity:.85;font-weight:800;margin-top:-4px}
+#change-screen .cs-sub{font-size:clamp(12px,3.4vw,16px);opacity:.8;margin-top:6px}
+#change-screen .cs-actions{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap;justify-content:center}
+#change-screen .cs-actions .btn{min-width:118px}
+#change-screen .btn.ghost{background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.3);color:#fff}
+#change-screen .btn{background:#fff;color:#0b3d3a}
 /* ---------- receipt / print ---------- */
 #print-area{display:none}
 @media print{
@@ -285,7 +301,10 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
         <button class="icon-btn" id="scanBtn" title="مسح باركود">▣</button>
       </div>
       <div class="results hidden" id="saleResults"></div>
-      <div class="section-head"><span>الأصناف السريعة</span><button class="link" id="quickMore">كل الأصناف</button></div>
+      <div class="section-head"><span>الأصناف السريعة</span>
+        <span><button class="link" id="quickCustomize">تخصيص</button>
+        <button class="link" id="quickMore" style="margin-inline-start:12px">كل الأصناف</button></span>
+      </div>
       <div class="quick" id="quickGrid"></div>
       <div class="section-head"><span>الفاتورة</span><span class="muted tiny" id="cartCount">فاضية</span></div>
       <div class="cart" id="cartList"></div>
@@ -297,6 +316,9 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
         <input id="stockSearch" type="search" autocomplete="off" placeholder="ابحث في المخزون…" />
       </div>
       <div class="stock-sum" id="stockSummary"></div>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <button class="btn soft" id="stocktakeBtn" style="flex:1">جرد سريع</button>
+      </div>
       <div class="chips" id="stockChips"></div>
       <div id="stockList"></div>
     </section>
@@ -316,6 +338,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 
     <!-- ============ التقارير ============ -->
     <section class="view" id="view-reports">
+      <button class="btn soft wide" id="daySummaryBtn" style="margin-bottom:10px">ملخص اليوم في صفحة واحدة</button>
       <div class="chips" id="rangeChips"></div>
       <div class="cards2" id="kpis"></div>
       <div class="section-head"><span>طرق الدفع</span><span class="muted tiny" id="reportRangeLabel"></span></div>
@@ -407,6 +430,17 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 </div>
 
 <div id="modal-root"><div class="scrim" data-close="1"></div><div class="sheet" id="sheet"></div></div>
+<div id="change-screen">
+  <div class="cs-label">الباقي للزبون</div>
+  <div class="cs-amount" id="csAmount">0</div>
+  <div class="cs-cur">ج.م</div>
+  <div class="cs-sub" id="csSub"></div>
+  <div class="cs-actions">
+    <button class="btn ghost" id="csPrint">طباعة</button>
+    <button class="btn ghost" id="csWa">واتساب</button>
+    <button class="btn" id="csDone">فاتورة جديدة</button>
+  </div>
+</div>
 <div id="toast"></div>
 <div id="scanner">
   <video id="scanVideo" playsinline muted></video>
@@ -419,7 +453,9 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 <div id="print-area"></div>
 
 <script src="qrcode.js"></script>
+<script src="config.js"></script>
 <script src="store.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
