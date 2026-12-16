@@ -3,11 +3,13 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-<title>كاشير البقالة</title>
-<meta name="description" content="كاشير بقالة: بيع سريع، مخزون، آجل، ورديات وتقارير — يشتغل أوفلاين." />
+<title>دكانة — كاشير البقالة</title>
+<meta name="description" content="دكانة — كاشير بقالة: بيع سريع، مخزون، آجل، ورديات وتقارير — يشتغل أوفلاين." />
 <meta name="theme-color" content="#0f766e" />
 <link rel="manifest" href="manifest.webmanifest" />
-<link rel="apple-touch-icon" href="icon-192.png" />
+<link rel="apple-touch-icon" href="apple-touch-icon.png" />
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png" />
+<meta name="apple-mobile-web-app-title" content="دكانة" />
 <style>
 :root{
   --bg:#f2f5f7; --card:#ffffff; --ink:#0f2027; --muted:#69808f; --line:#e2e9ee;
@@ -283,7 +285,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 <div id="app">
   <header class="topbar">
     <div class="brand">
-      <div class="logo">ك</div>
+      <img class="logo" src="icon-192.png" alt="دكانة" style="object-fit:cover;background:none" />
       <div style="min-width:0">
         <div class="shop" id="shopName">بقالة</div>
         <div class="sub" id="cashierLine">كاشير</div>
@@ -393,7 +395,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
         <div class="stats-line"><span>عدد الفواتير</span><b id="statSales">0</b></div>
         <button class="btn danger wide" id="resetBtn" style="margin-top:10px">مسح البيانات والبدء من جديد</button>
       </div>
-      <p class="tiny muted" style="text-align:center;margin:16px 0 30px">كاشير البقالة — نسخة ١.٠ · يشتغل بدون نت</p>
+      <p class="tiny muted" style="text-align:center;margin:16px 0 30px">دكانة — نسخة ١.٠ · يشتغل بدون نت</p>
     </section>
   </main>
 
