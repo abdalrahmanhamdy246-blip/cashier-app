@@ -414,7 +414,8 @@
   }
 
   /* ---------------- checkout ---------------- */
-  function openPaySheet() {
+  function openPaySheet(opts) {
+    opts = opts || {};
     var t = cartTotals();
     var customers = State.customers.slice().sort(function (a, b) { return (b.balance || 0) - (a.balance || 0); });
     openSheet(
@@ -457,7 +458,14 @@
       '<div class="sheet-foot"><button class="btn wide" id="confirmPay">تأكيد البيع</button></div>'
     );
 
-    var method = 'cash';
+    var method = (opts.method === 'credit') ? 'credit' : 'cash';
+    if (method === 'credit') {
+      $$('#payMethods button').forEach(function (x) { x.classList.toggle('on', x.dataset.method === 'credit'); });
+      $('#cashPane').classList.add('hidden');
+      $('#walletPane').classList.add('hidden');
+      $('#creditPane').classList.remove('hidden');
+    }
+    if (opts.customerId) { var _selC = $('#creditCustomer'); if (_selC) _selC.value = opts.customerId; }
     function refreshCash() {
       var paid = parseFloat(($('#paidInput') || {}).value || 0) || 0;
       $('#changeOut').textContent = money(Math.max(0, paid - t.subtotal));
@@ -1069,7 +1077,7 @@
       await Store.put('customers', doc);
       await reload(); renderAll(); closeSheet();
       toast('تم الحفظ');
-      if (thenPay) openPaySheet();
+      if (thenPay) openPaySheet({ method: 'credit', customerId: doc.id });
     });
   }
 
@@ -1145,7 +1153,8 @@
       });
       c.balance = Math.round((customerBalance(c) - amt) * 100) / 100;
       await Store.localPut('customers', c);
-      await reload(); renderAll(); closeSheet();
+      await reload(); renderAll();
+      openCustomerDetail(c.id);
       toast('تم تسجيل الدفعة');
     });
   }
