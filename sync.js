@@ -1,324 +1,298 @@
-/* ============================================================
-   sync.js — المزامنة بين الجهاز والقاعدة الأونلاين
-   الفكرة: الجهاز هو دايماً شغال (يبيع أوفلاين)، وكل حركة بتتحفظ
-   محليًا وبتتحط في طابور. لما النت يرجع، الطابور بيتبعت للسيرفر.
-   • البيع/المرتجع/الدفعة بيتبعتوا لدوال في السيرفر بتخصم المخزون
-     جوّه معاملة واحدة وبتتجاهل التكرار بنفس الرقم (idempotent).
-   • تعديل المخزون بيتبعت كفرق (delta) مش رقم مطلق، عشان جهازين
-     يبيعوا نفس الصنف في نفس الوقت ما يدعموش بعض.
-   • القراءة بتيجي من الجهاز، والسحب من السيرفر بيحدّث المنتجات
-     والعملاء مع الحفاظ على أي حركات لسه ما اتبعتتش.
-   ============================================================ */
 (function (global) {
   'use strict';
   var POS = global.POSStore, uid = POS.uid;
-
-  function SyncAdapter(local, client, opts) {
-    opts = opts || {};
-    this.id = 'sync';
-    this.local = local;
-    this.client = client;
-    this.queueKey = opts.queueKey || 'pos.queue.v1';
-    this.pollMs = opts.pollMs || 15000;
-    this._subs = [];
-    this._timer = null;
-    this._busy = false;
-    this.state = { online: false, signedIn: false, pending: 0, lastPush: 0, lastPull: 0, error: '', storeId: '' };
+  var collections = ['products', 'customers', 'shifts', 'sales', 'returns', 'payments'];
+  var moves = { products:'product', customers:'customer', shifts:'shift', sales:'sale', returns:'return', payments:'payment' };
+  var shopKeys = ['shopName','phone','currency','lowStock','expiryDays','quickIds','cashierNames'];
+  function clone(v) { return JSON.parse(JSON.stringify(v)); }
+  function num(v) { var n=Number(v); return Number.isFinite(n)?n:0; }
+  function round(n, digits) { var m=Math.pow(10,digits); return Math.round((n+Number.EPSILON)*m)/m; }
+  function get(db,c,id) { return db[c].find(function (x) { return x.id===id; }); }
+  function up(db,c,p) {
+    var i=db[c].findIndex(function (x) { return x.id===p.id; });
+    if (p._deleted) { if (i!==-1) db[c].splice(i,1); }
+    else if (i!==-1) db[c][i]=p;
+    else db[c].push(p);
   }
-
-  /* ---------- طابور العمليات ---------- */
-  SyncAdapter.prototype._readQueue = function () {
-    try { return JSON.parse(localStorage.getItem(this.queueKey) || '[]'); } catch (e) { return []; }
+  function patch(old, p) {
+    return Object.keys(p).reduce(function (out,k) {
+      if (!old || k==='id' || JSON.stringify(old[k])!==JSON.stringify(p[k])) out[k]=p[k];
+      return out;
+    },{});
+  }
+  function checkedSet(key,value) {
+    try { localStorage.setItem(key,JSON.stringify(value)); }
+    catch (e) { throw new Error('مساحة الحفظ على الجهاز مش كفاية أو التخزين مقفول. العملية ما اتحفظتش على الجهاز.'); }
+  }
+  function load(key,fallback) {
+    var s=localStorage.getItem(key);
+    if (!s) return fallback;
+    try { return JSON.parse(s); }
+    catch(e) { throw new Error('بيانات الحفظ على الجهاز مش قابلة للقراءة. ما تمسحش بيانات المتصفح.'); }
+  }
+  function emptyCloud() { return {rev:null, base:POS.emptyDb(), queue:[], issues:[], settings:{}}; }
+  function version(db) { return db.rev==null ? -1 : db.rev; }
+  function merge(base, changes) {
+    if(changes.reset) base=POS.emptyDb();
+    collections.forEach(function(c) { (changes[c]||[]).forEach(function (p) { up(base,c,p); }); });
+    if(changes.settings) base.meta.settings=changes.settings;
+    return base;
+  }
+  function projected(cache) {
+    var db=clone(cache.base);
+    db.meta.settings=Object.assign({},db.meta.settings,cache.settings);
+    function stock(id,qty) {
+      var item=get(db,'products',id);
+      if(item) item.stock=round(num(item.stock)+qty,3);
+    }
+    function debt(id,value) {
+      var customer=get(db,'customers',id);
+      if(customer) customer.balance=round(num(customer.balance)+value,2);
+    }
+    cache.queue.forEach(function (op) {
+      var p=op.payload, row, old;
+      switch(op.type) {
+        case 'product':
+          old=get(db,'products',p.id);
+          row=Object.assign({},old,p,{stock:round(num(old?old.stock:p.stock)+num(p.stockDelta),3)});
+          delete row.stockDelta;
+          up(db,'products',row); break;
+        case 'productDelete': up(db,'products',{id:p.id,_deleted:true}); break;
+        case 'stock':
+          stock(p.id,num(p.delta)); row=get(db,'products',p.id);
+          if(row && p.buyPrice!=null) row.buyPrice=num(p.buyPrice);
+          break;
+        case 'customer':
+          old=get(db,'customers',p.id);
+          row=Object.assign({},old,p,{balance:round(num(old&&old.balance)+num(p.balanceDelta),2)});
+          delete row.balanceDelta;
+          up(db,'customers',row); break;
+        case 'shift': up(db,'shifts',p); break;
+        case 'settings': db.meta.settings=Object.assign({},db.meta.settings,p); break;
+        case 'sale':
+          up(db,'sales',p);
+          p.items.forEach(function(i) { stock(i.productId,-num(i.qty)*num(i.factor||1)); });
+          if(p.method==='credit') debt(p.customerId,num(p.total));
+          break;
+        case 'payment': up(db,'payments',p); debt(p.customerId,-num(p.amount)); break;
+        // Do not display an unconfirmed refund or change balances before server acknowledgment.
+      }
+    });
+    return db;
+  }
+  function SyncAdapter(local,client,opts) {
+    this.id='sync'; this.local=local; this.client=client;
+    this.pollMs=(opts||{}).pollMs||15000;
+    this.project=client.url;
+    this.deviceId=load('pos.device.v2',null);
+    if(!this.deviceId) { this.deviceId=uid('device'); checkedSet('pos.device.v2',this.deviceId); }
+    this._timer=null; this._refresh=null; this._flight=null;
+    this.state={signedIn:false,online:navigator.onLine!==false,pending:0,lastPull:0,error:'',issues:[]};
+  }
+  SyncAdapter.prototype._scope=function () {
+    var u=this.client.user();
+    return u && 'pos.shared.v2:'+this.project+':'+u.id;
   };
-  SyncAdapter.prototype._writeQueue = function (q) {
-    try { localStorage.setItem(this.queueKey, JSON.stringify(q)); } catch (e) {}
-    this.state.pending = q.length;
+  SyncAdapter.prototype._cache=function () { return load(this._scope(),emptyCloud()); };
+  SyncAdapter.prototype._save=function (scope,db) { checkedSet(scope,db); };
+  SyncAdapter.prototype._display=function () {
+    if(!this.state.signedIn) return this.local;
+    var raw=localStorage.getItem(this._scope());
+    if(raw!==this._projectedRaw || !this._projected) {
+      this._projected=projected(this._cache()); this._projectedRaw=raw;
+    }
+    var db=this._projected;
+    return {
+      all:function (c) { return Promise.resolve(clone(db[c])); },
+      get:function (c,id) { var x=get(db,c,id); return Promise.resolve(x?clone(x):null); },
+      getMeta:function () { return Promise.resolve(clone(db.meta)); },
+      snapshot:function () { return Promise.resolve(clone(db)); }
+    };
   };
-  SyncAdapter.prototype.enqueue = function (op) {
-    var q = this._readQueue();
-    op.id = op.id || uid('op');
-    op.ts = op.ts || Date.now();
-    q.push(op);
-    this._writeQueue(q);
-    this._emit();
-    this.flush();
-    return op;
-  };
-
-  /* ---------- واجهة التخزين ---------- */
-  SyncAdapter.prototype.init = function () {
-    var self = this;
-    this.local.init();
-    this.client.loadSession();
-    this.state.signedIn = !!this.client.user();
-    this.state.pending = this._readQueue().length;
-    this.state.online = navigator.onLine !== false;
-    window.addEventListener('online', function () { self.state.online = true; self.syncNow(); });
-    window.addEventListener('offline', function () { self.state.online = false; self._emit(); });
+  ['all','get','getMeta','snapshot'].forEach(function (m) {
+    SyncAdapter.prototype[m]=function () { var src=this._display(); return src[m].apply(src,arguments); };
+  });
+  SyncAdapter.prototype.init=function () {
+    var self=this;
+    this.local.init(); this.client.loadSession();
+    this.state.signedIn=!!(this.client.user() && this._cache().rev!==null);
+    this._update();
+    global.addEventListener('online',function () { self.syncNow().catch(function(){}); });
+    global.addEventListener('offline',function () { self.state.online=false; self._update(true); });
     if (this.state.signedIn) this.start();
     return Promise.resolve(this);
   };
-
-  SyncAdapter.prototype.all = function (c) { return this.local.all(c); };
-  SyncAdapter.prototype.get = function (c, id) { return this.local.get(c, id); };
-  SyncAdapter.prototype.snapshot = function () { return this.local.snapshot(); };
-  SyncAdapter.prototype.restore = function (s) { return this.local.restore(s); };
-  SyncAdapter.prototype.getMeta = function () { return this.local.getMeta(); };
-  SyncAdapter.prototype.subscribe = function (fn) {
-    this._subs.push(fn);
-    var self = this;
-    return function () { self._subs = self._subs.filter(function (f) { return f !== fn; }); };
+  SyncAdapter.prototype._update=function (notify) {
+    var c=this.state.signedIn?this._cache():emptyCloud();
+    this.state.pending=c.queue.length; this.state.issues=c.issues.slice();
+    var mark=[this.state.signedIn, c.rev, c.queue.length, c.issues.length].join(':');
+    var changed=this._mark!==mark; this._mark=mark;
+    if(notify && this.onChange) this.onChange(changed);
   };
-  SyncAdapter.prototype._emit = function () {
-    var self = this;
-    this._subs.forEach(function (f) { try { f(); } catch (e) {} });
-    if (global.POSApp && global.POSApp.refresh) { try { global.POSApp.refresh(); } catch (e) {} }
+  SyncAdapter.prototype._enqueue=function (type,payload,meta) {
+    var scope=this._scope(), c=this._cache();
+    if(!scope || c.rev===null) throw new Error('وصّل الجهاز بالمحل أول مرة قبل أي عملية مشتركة');
+    if(c.queue.length>=1500) throw new Error('في عمليات كتير مستنية. رجّع النت وزامن قبل إضافة عمليات تانية.');
+    var op={id:uid('op'),type:type,payload:clone(payload)};
+    c.queue.push(op);
+    if(meta) c.settings=Object.assign({},c.settings,meta);
+    this._save(scope,c); this._update();
+    this._kick();
+    return op;
   };
-
-  SyncAdapter.prototype.localPut = function (c, doc) { return this.local.put(c, doc); };
-  SyncAdapter.prototype.applyStockDelta = function (items) { return this.local.applyStockDelta(items); };
-
-  SyncAdapter.prototype.put = function (c, doc) {
-    var self = this;
-    return this.local.put(c, doc).then(function () {
-      if (c === 'sales') self.enqueue({ type: 'sale', payload: doc });
-      else if (c === 'returns') self.enqueue({ type: 'return', payload: doc });
-      else if (c === 'payments') self.enqueue({ type: 'payment', payload: doc });
-      else if (c === 'products') self.enqueue({ type: 'product', payload: doc });
-      else if (c === 'customers') self.enqueue({ type: 'customer', payload: doc });
-      else if (c === 'shifts') self.enqueue({ type: 'shift', payload: doc });
-      return doc;
-    });
+  SyncAdapter.prototype._kick=function () {
+    var self=this;
+    if(this._refresh) return;
+    this._refresh=setTimeout(function () { self._refresh=null; self.syncNow().catch(function(){}); },400);
   };
-
-  SyncAdapter.prototype.putMany = function (c, docs) {
-    var self = this;
-    return this.local.putMany(c, docs).then(function () {
-      docs.forEach(function (d) {
-        if (c === 'products') self.enqueue({ type: 'product', payload: d });
-        else if (c === 'customers') self.enqueue({ type: 'customer', payload: d });
-      });
-      return docs.length;
-    });
-  };
-
-  SyncAdapter.prototype.remove = function (c, id) {
-    var self = this;
-    return this.local.remove(c, id).then(function () {
-      if (c === 'products') self.enqueue({ type: 'productDelete', payload: { id: id } });
-      return true;
-    });
-  };
-
-  SyncAdapter.prototype.setMeta = function (patch) {
-    var self = this;
-    return this.local.setMeta(patch).then(function (meta) {
-      self.enqueue({ type: 'settings', payload: meta });
-      return meta;
-    });
-  };
-
-  /* تعديل مخزون بالفرق (توريد / جرد / +- سريع) */
-  SyncAdapter.prototype.adjustStock = function (id, delta, buyPrice) {
-    var self = this;
-    return this.local.adjustStock(id, delta, buyPrice).then(function (p) {
-      self.enqueue({ type: 'stock', payload: { id: id, delta: delta, buyPrice: buyPrice || null } });
-      return p;
-    });
-  };
-
-  /* ---------- الدفع للسيرفر ---------- */
-  SyncAdapter.prototype.flush = function () {
-    var self = this;
-    if (!this.state.signedIn || !this.state.online || this._busy) return Promise.resolve();
-    this._busy = true;
-    var q = this._readQueue();
-    if (!q.length) { this._busy = false; return Promise.resolve(); }
-
-    var i = 0;
-    function next() {
-      if (i >= q.length) {
-        self._busy = false;
-        self.state.lastPush = Date.now();
-        self.state.error = '';
-        self._emit();
-        return Promise.resolve();
+  SyncAdapter.prototype.put=async function (c,doc) {
+    if(!this.state.signedIn) return this.local.put(c,doc);
+    var p=doc;
+    if(c==='products' || c==='customers') {
+      var old=doc._editBase || await this.get(c,doc.id);
+      p=patch(old,doc);
+      delete p._editBase;
+      if(c==='products' && old) delete p.stock;
+      if(c==='customers') {
+        delete p.balance;
+        if(!old || doc._balanceTouched) p.balanceDelta=round(num(doc.balance)-num(doc._balanceBase),2);
+        delete p._balanceBase; delete p._balanceTouched;
       }
-      var op = q[i];
-      return self._send(op).then(function () {
-        var cur = self._readQueue().filter(function (x) { return x.id !== op.id; });
-        self._writeQueue(cur);
-        i++;
-        return next();
-      }).catch(function (err) {
-        self._busy = false;
-        self.state.error = (err && err.message) || 'مزامنة فاشلة';
-        self.state.online = !(err && /Failed to fetch|NetworkError|load failed/i.test(self.state.error));
-        self._emit();
-        throw err;
-      });
     }
-    return next().catch(function () {});
+    if(c==='returns') {
+      if(navigator.onLine===false) throw new Error('المرتجع المشترك محتاج نت عشان نتأكد إنه ما اتردش على جهاز تاني.');
+      if(this._cache().queue.some(function(x){return x.type==='return' && x.payload.saleId===p.saleId;})) {
+        throw new Error('في مرتجع للفاتورة دي لسه مستني تأكيد. ما تكررهوش.');
+      }
+    }
+    var op=this._enqueue(moves[c],p);
+    if(c==='returns') {
+      try { await this.syncNow(); }
+      catch(e) { throw new Error('مش قادرين نأكد المرتجع. ما تردش الفلوس تاني. راجع حالة المزامنة من المزيد.'); }
+      var after=this._cache(), issue=after.issues.find(function(i){ return i.op.id===op.id; });
+      if(issue) throw new Error(issue.error);
+      if(after.queue.some(function(i){ return i.id===op.id; })) throw new Error('المرتجع لسه مستني تأكيد. ما تكررهوش.');
+    }
+    return doc;
   };
-
-  SyncAdapter.prototype._send = function (op) {
-    var p = op.payload || {};
-    switch (op.type) {
-      case 'sale': return this.client.rpc('apply_sale', { p: p });
-      case 'return': return this.client.rpc('apply_return', { p: p });
-      case 'payment': return this.client.rpc('apply_payment', { p: p });
-      case 'stock': return this.client.rpc('adjust_stock', {
-        p_id: p.id, p_delta: p.delta, p_buy_price: p.buyPrice
-      });
-      case 'product': {
-        var row = cleanProduct(p);
-        var known = !!(this._serverIds && this._serverIds[p.id]);
-        if (known) {
-          /* تعديل بيانات: المخزون بيتغيّر بدالة منفصلة بالفرق، مش برقم مطلق */
-          delete row.stock; delete row.createdAt;
-          return this.client.patch('products', p.id, row);
+  SyncAdapter.prototype.saveProduct=async function (doc, old, delta) {
+    var p=patch(old,doc);
+    if(old) { delete p.stock; if(delta!==0) p.stockDelta=delta; }
+    else p.stock=delta;
+    this._enqueue('product',p);
+  };
+  SyncAdapter.prototype.receiptNumber=function (now) {
+    var key='pos.receipt.v2', rand=new Uint32Array(1);
+    crypto.getRandomValues(rand);
+    var no=Math.max(now*1000+rand[0]%1000,Number(localStorage.getItem(key)||0)+1);
+    checkedSet(key,no);
+    return no;
+  };
+  SyncAdapter.prototype.putMany=async function(c,docs) {
+    if(!this.state.signedIn) return this.local.putMany(c,docs);
+    for(var i=0;i<docs.length;i++) await this.put(c,docs[i]);
+    return docs.length;
+  };
+  SyncAdapter.prototype.adjustStock=async function(id,delta,buyPrice) {
+    if(!this.state.signedIn) return this.local.adjustStock(id,delta,buyPrice);
+    this._enqueue('stock',{id:id,delta:delta,buyPrice:buyPrice==null?null:buyPrice});
+  };
+  SyncAdapter.prototype.remove=async function(c,id) {
+    if(!this.state.signedIn) return this.local.remove(c,id);
+    if(c!=='products') throw new Error('الحذف غير متاح للسجل ده');
+    this._enqueue('productDelete',{id:id});
+  };
+  SyncAdapter.prototype.setMeta=async function(meta) {
+    if(!this.state.signedIn) return this.local.setMeta(meta);
+    var scope=this._scope(), cache=this._cache(), old=projected(cache).meta.settings;
+    var shared={}, own={};
+    Object.keys(meta.settings||{}).forEach(function(k) {
+      var val=meta.settings[k];
+      if(shopKeys.indexOf(k)>=0) { if(JSON.stringify(val)!==JSON.stringify(old[k])) shared[k]=val; }
+      else if(k==='cashierName') own[k]=val;
+    });
+    if(Object.keys(shared).length) this._enqueue('settings',shared,own);
+    else if(Object.keys(own).length) { cache.settings=Object.assign({},cache.settings,own); this._save(scope,cache); }
+    return this.getMeta();
+  };
+  SyncAdapter.prototype.restore=async function (snap) {
+    if(this.state.signedIn) throw new Error('الاستيراد والمسح للوضع المحلي فقط. خرج من المحل الأول.');
+    return this.local.restore(snap);
+  };
+  SyncAdapter.prototype.localPut=function(c,p) { return this.local.put(c,p); };
+  SyncAdapter.prototype.applyStockDelta=function(d) { return this.local.applyStockDelta(d); };
+  SyncAdapter.prototype._pull=async function (scope) {
+    var cache=load(scope,emptyCloud());
+    var changes=await this.client.rpc('dakkana_pull',{p_since:version(cache),p_pending:cache.queue.map(function(op){return op.id;})});
+    if(!changes || !Number.isSafeInteger(changes.rev)) throw new Error('رد غير متوقع من قاعدة المحل');
+    if(scope!==this._scope()) throw new Error('الحساب اتغير');
+    cache=load(scope,emptyCloud());
+    if(changes.rev<version(cache) && !changes.reset) return;
+    cache.rev=changes.rev; cache.base=merge(cache.base,changes);
+    var acked=new Set(changes.acked||[]);
+    cache.queue=cache.queue.filter(function(op){return !acked.has(op.id);});
+    this._save(scope,cache);
+    this.state.lastPull=Date.now();
+    this.state.stockConflicts=Number(changes.stockConflicts)||0;
+  };
+  SyncAdapter.prototype.syncNow=function () {
+    var self=this;
+    if(this._flight) return this._flight;
+    if(!this.state.signedIn) return Promise.reject(new Error('سجّل الدخول للمحل الأول'));
+    if(navigator.onLine===false) return Promise.reject(new Error('مفيش نت. الحركات المحفوظة مستنية.'));
+    var scope=this._scope();
+    var startMark=self._mark;
+    async function run() {
+      // Pull first, so an already-committed operation isn't projected twice after a timeout.
+      await self._pull(scope);
+      var q=load(scope,emptyCloud()).queue.slice();
+      for(var i=0;i<q.length;i++) {
+        var op=q[i];
+        try { await self.client.rpc('dakkana_apply',{p_op:op}); }
+        catch(e) {
+          if(e.status!==400 && e.status!==409 && e.status!==422) throw e;
+          if(e.code && /^(PGRST|42(?!601))/.test(e.code)) throw e;
+          var c=load(scope,emptyCloud());
+          c.issues.push({op:op,error:e.message,time:Date.now()});
+          c.queue=c.queue.filter(function(x){return x.id!==op.id;});
+          self._save(scope,c);
         }
-        return this.client.upsert('products', row);
       }
-      case 'productDelete': return this.client._request('/rest/v1/products?id=eq.' + encodeURIComponent(p.id), { method: 'DELETE' });
-      case 'customer': return this.client.upsert('customers', cleanCustomer(p));
-      case 'shift': return this.client.upsert('shifts', cleanShift(p));
-      case 'settings': return this.client.upsert('settings', [{ id: 'main', data: p.settings || {} }]);
-      default: return Promise.resolve();
+      if(q.length) await self._pull(scope);
+      self.state.error=''; self.state.online=true;
     }
+    this._flight=(global.navigator.locks ? global.navigator.locks.request(scope,run) : run()).catch(function(e){
+      self.state.error=e.message;
+      self.state.online=!!e.status;
+      throw e;
+    }).finally(function(){self._flight=null;self._mark=startMark;self._update(true);});
+    return this._flight;
   };
-
-  function cleanProduct(p) {
-    return {
-      id: p.id, name: p.name || '', barcode: p.barcode || '', category: p.category || '',
-      unit: p.unit || 'قطعة', buyPrice: num(p.buyPrice), sellPrice: num(p.sellPrice),
-      stock: num(p.stock), minStock: num(p.minStock), expiry: p.expiry || null,
-      note: p.note || '', sort: p.sort || 0, createdAt: p.createdAt || null, updatedAt: p.updatedAt || Date.now()
-    };
-  }
-  function cleanCustomer(c) {
-    return { id: c.id, name: c.name || '', phone: c.phone || '', balance: num(c.balance), note: c.note || '', updatedAt: c.updatedAt || Date.now() };
-  }
-  function cleanShift(s) {
-    return {
-      id: s.id, cashier: s.cashier || '', openedAt: s.openedAt || null, openingCash: num(s.openingCash),
-      closedAt: s.closedAt || null, countedCash: s.countedCash == null ? null : num(s.countedCash),
-      expectedCash: s.expectedCash == null ? null : num(s.expectedCash),
-      diff: s.diff == null ? null : num(s.diff), totals: s.totals || null
-    };
-  }
-  function num(v) { var n = Number(v); return isFinite(n) ? n : 0; }
-
-  /* ---------- السحب من السيرفر ---------- */
-  SyncAdapter.prototype.pull = function () {
-    var self = this;
-    if (!this.state.signedIn || !this.state.online) return Promise.resolve();
-    var pending = this._pendingDeltas();
-    return Promise.all([
-      this.client.select('products'),
-      this.client.select('customers'),
-      this.client.select('settings')
-    ]).then(function (res) {
-      var serverProducts = res[0] || [];
-      self._serverIds = {};
-      serverProducts.forEach(function (p) { self._serverIds[p.id] = true; });
-      var serverCustomers = res[1] || [];
-      var serverSettings = res[2] || [];
-      return Promise.all([
-        self.local.all('products'),
-        self.local.all('customers')
-      ]).then(function (localRes) {
-        var localProducts = localRes[0], localCustomers = localRes[1];
-        var byId = {};
-        serverProducts.forEach(function (p) {
-          var merged = Object.assign({}, p);
-          merged.stock = num(p.stock) + (pending[p.id] || 0);
-          byId[p.id] = merged;
-        });
-        /* منتجات محلية لسه ما اتبعتتش: نسيبها */
-        localProducts.forEach(function (p) { if (!byId[p.id]) byId[p.id] = p; });
-        var products = Object.keys(byId).map(function (k) { return byId[k]; });
-
-        var custById = {};
-        serverCustomers.forEach(function (c) { custById[c.id] = Object.assign({}, c); });
-        localCustomers.forEach(function (c) { if (!custById[c.id]) custById[c.id] = c; });
-        var customers = Object.keys(custById).map(function (k) { return custById[k]; });
-
-        return Promise.all([
-          self.local.replaceAll('products', products),
-          self.local.replaceAll('customers', customers)
-        ]).then(function () {
-          if (serverSettings && serverSettings[0] && serverSettings[0].data && serverSettings[0].data.settings) {
-            return self.local.setMeta({ settings: Object.assign({}, serverSettings[0].data.settings) });
-          }
-        }).then(function () {
-          self.state.lastPull = Date.now();
-          self._emit();
-        });
-      });
-    }).catch(function (err) {
-      self.state.error = (err && err.message) || 'سحب فاشل';
-      self._emit();
-    });
+  SyncAdapter.prototype.start=function () {
+    var self=this;
+    if(this._timer) return;
+    this.syncNow().catch(function(){});
+    this._timer=setInterval(function(){
+      if(navigator.onLine!==false && document.visibilityState!=='hidden') self.syncNow().catch(function(){});
+    },this.pollMs);
   };
-
-  /* مجموع الفروق اللي لسه ما اتبعتتش لكل صنف */
-  SyncAdapter.prototype._pendingDeltas = function () {
-    var out = {};
-    this._readQueue().forEach(function (op) {
-      var p = op.payload || {};
-      if (op.type === 'sale') (p.items || []).forEach(function (i) { out[i.productId] = (out[i.productId] || 0) - num(i.qty); });
-      else if (op.type === 'return') (p.items || []).forEach(function (i) { out[i.productId] = (out[i.productId] || 0) + num(i.qty); });
-      else if (op.type === 'stock') out[p.id] = (out[p.id] || 0) + num(p.delta);
-    });
-    return out;
+  SyncAdapter.prototype.stop=function () { clearInterval(this._timer);this._timer=null; };
+  SyncAdapter.prototype.signIn=async function (email,password) {
+    if(this.state.signedIn) throw new Error('اخرج من الحساب الحالي الأول');
+    await this.client.signIn(email,password);
+    try { await this._pull(this._scope()); }
+    catch(e) { this.client._saveSession(null); throw e; }
+    this.state.signedIn=true; this.state.online=true; this.state.error=''; this._update(); this.start();
   };
-
-  /* ---------- الحلقة ---------- */
-  SyncAdapter.prototype.syncNow = function () {
-    var self = this;
-    return this.flush().then(function () { return self.pull(); });
+  SyncAdapter.prototype.signOut=async function () {
+    this.stop(); clearTimeout(this._refresh); this._refresh=null;
+    if(this._flight) await this._flight.catch(function(){});
+    await this.client.signOut();
+    this.state.signedIn=false; this.state.error=''; this.state.lastPull=0; this._update();
   };
-
-  SyncAdapter.prototype.start = function () {
-    var self = this;
-    if (this._timer) return;
-    this.syncNow();
-    this._timer = setInterval(function () {
-      if (navigator.onLine !== false) self.syncNow();
-    }, this.pollMs);
+  SyncAdapter.prototype.issueBackup=function () {
+    var c=this._cache();
+    return {pending:c.queue,issues:c.issues};
   };
-
-  SyncAdapter.prototype.stop = function () {
-    if (this._timer) { clearInterval(this._timer); this._timer = null; }
-  };
-
-  SyncAdapter.prototype.signIn = function (email, password, code) {
-    var self = this;
-    return this.client.signIn(email, password).then(function () {
-      self.state.signedIn = true;
-      if (code) {
-        return self.client.rpc('join_store', { p_code: code }).catch(function (e) {
-          if (!/already|exists/i.test(e.message)) throw e;
-        });
-      }
-    }).then(function () {
-      self.start();
-      return self.syncNow();
-    }).then(function () {
-      self._emit();
-      return true;
-    });
-  };
-
-  SyncAdapter.prototype.signOut = function () {
-    var self = this;
-    this.stop();
-    return this.client.signOut().then(function () {
-      self.state.signedIn = false;
-      self._emit();
-    });
-  };
-
-  POS.SyncAdapter = SyncAdapter;
+  POS.SyncAdapter=SyncAdapter;
 })(window);

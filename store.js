@@ -10,6 +10,7 @@
   var COLLECTIONS = ['products', 'sales', 'returns', 'customers', 'payments', 'shifts'];
 
   function uid(prefix) {
+    if (global.crypto && typeof global.crypto.randomUUID==='function') return (prefix?prefix+'_':'')+global.crypto.randomUUID();
     return (prefix ? prefix + '_' : '') + Date.now().toString(36) +
       Math.random().toString(36).slice(2, 8);
   }
@@ -132,103 +133,6 @@
     return function () { self._subs = self._subs.filter(function (f) { return f !== fn; }); };
   };
 
-  /* ---------- 2) قاعدة أونلاين (Supabase / PostgREST) ----------
-     نفس الواجهة بالحرف. لما تعمل حساب Supabase:
-       1) SQL Editor → شغّل الجداول (موجودة في ملف README-جداول.sql)
-       2) في app.js:  await Store.use(new SupabaseAdapter({url:'...', key:'...'}))
-     وبكده أكتر من كاشير على أكتر من جهاز بيشوفوا نفس المخزون.
-     ملاحظة: الجدول meta هنا اسمه settings وفيه صف واحد id='main'.
-  ------------------------------------------------------------- */
-  function SupabaseAdapter(opts) {
-    opts = opts || {};
-    if (!opts.url || !opts.key) throw new Error('SupabaseAdapter محتاج url و key');
-    this.id = 'supabase';
-    this.url = String(opts.url).replace(/\/+$/, '');
-    this.key = opts.key;
-    this._subs = [];
-    this._timer = null;
-  }
-
-  SupabaseAdapter.prototype._req = function (path, init) {
-    init = init || {};
-    var headers = Object.assign({
-      'apikey': this.key,
-      'Authorization': 'Bearer ' + this.key,
-      'Content-Type': 'application/json',
-      'Prefer': 'resolution=merge-duplicates,return=representation'
-    }, init.headers || {});
-    return fetch(this.url + '/rest/v1/' + path, Object.assign({}, init, { headers: headers }))
-      .then(function (res) {
-        if (!res.ok) return res.text().then(function (t) { throw new Error('Supabase ' + res.status + ': ' + t); });
-        return res.text();
-      })
-      .then(function (txt) { return txt ? JSON.parse(txt) : null; });
-  };
-
-  SupabaseAdapter.prototype.init = function () {
-    var self = this;
-    return this._req('settings?select=id&limit=1').then(function () {
-      self._timer = setInterval(function () {
-        self._subs.forEach(function (f) { try { f(); } catch (e) {} });
-      }, 8000); /* تحديث تلقائي كل 8 ثواني — الاستبدال الأنضف: Supabase Realtime */
-      return self;
-    });
-  };
-  SupabaseAdapter.prototype.all = function (c) { return this._req(c + '?select=*'); };
-  SupabaseAdapter.prototype.get = function (c, id) {
-    return this._req(c + '?id=eq.' + encodeURIComponent(id) + '&select=*')
-      .then(function (rows) { return (rows && rows[0]) || null; });
-  };
-  SupabaseAdapter.prototype.put = function (c, doc) {
-    return this._req(c, { method: 'POST', body: JSON.stringify([doc]) })
-      .then(function (rows) { return (rows && rows[0]) || doc; });
-  };
-  SupabaseAdapter.prototype.putMany = function (c, docs) {
-    if (!docs.length) return Promise.resolve(0);
-    return this._req(c, { method: 'POST', body: JSON.stringify(docs) }).then(function () { return docs.length; });
-  };
-  SupabaseAdapter.prototype.remove = function (c, id) {
-    return this._req(c + '?id=eq.' + encodeURIComponent(id), { method: 'DELETE' }).then(function () { return true; });
-  };
-  SupabaseAdapter.prototype.getMeta = function () {
-    return this._req('settings?id=eq.main&select=data')
-      .then(function (rows) { return (rows && rows[0] && rows[0].data) || { settings: null }; });
-  };
-  SupabaseAdapter.prototype.setMeta = function (patch) {
-    var self = this;
-    return this.getMeta().then(function (cur) {
-      var next = Object.assign({}, cur, patch);
-      return self._req('settings', { method: 'POST', body: JSON.stringify([{ id: 'main', data: next }]) })
-        .then(function () { return next; });
-    });
-  };
-  SupabaseAdapter.prototype.snapshot = function () {
-    var self = this;
-    var out = {};
-    return COLLECTIONS.reduce(function (p, c) {
-      return p.then(function () {
-        return self.all(c).then(function (rows) { out[c] = rows || []; });
-      });
-    }, Promise.resolve()).then(function () {
-      return self.getMeta().then(function (meta) { out.meta = meta || { settings: null }; return out; });
-    });
-  };
-  SupabaseAdapter.prototype.restore = function (snap) {
-    var self = this;
-    var jobs = COLLECTIONS.map(function (c) {
-      if (!Array.isArray(snap[c]) || !snap[c].length) return Promise.resolve();
-      return self.putMany(c, snap[c]);
-    });
-    return Promise.all(jobs).then(function () {
-      return snap.meta ? self.setMeta(snap.meta) : null;
-    });
-  };
-  SupabaseAdapter.prototype.subscribe = function (fn) {
-    this._subs.push(fn);
-    var self = this;
-    return function () { self._subs = self._subs.filter(function (f) { return f !== fn; }); };
-  };
-
   /* ---------- الواجهة الموحّدة ---------- */
   var Store = {
     adapter: null,
@@ -258,7 +162,6 @@
     uid: uid,
     emptyDb: emptyDb,
     LocalAdapter: LocalAdapter,
-    SupabaseAdapter: SupabaseAdapter,
     Store: Store
   };
 })(window);
@@ -305,11 +208,9 @@
 
   SupabaseClient.prototype._authHeaders = function () {
     var t = this.session && this.session.access_token;
-    return {
-      'apikey': this.key,
-      'Authorization': 'Bearer ' + (t || this.key),
-      'Content-Type': 'application/json'
-    };
+    var headers={apikey:this.key,'Content-Type':'application/json'};
+    if(t) headers.Authorization='Bearer '+t;
+    return headers;
   };
 
   SupabaseClient.prototype.signIn = function (email, password) {
@@ -347,7 +248,7 @@
     var self = this;
     var done = function () { self._saveSession(null); };
     if (!this.session) { done(); return Promise.resolve(); }
-    return fetch(this.url + '/auth/v1/logout', {
+    return fetch(this.url + '/auth/v1/logout?scope=local', {
       method: 'POST', headers: this._authHeaders()
     }).catch(function () {}).then(done);
   };
@@ -380,26 +281,26 @@
     });
   };
 
-  SupabaseClient.prototype._request = function (path, init) {
-    var self = this;
-    init = init || {};
-    init.headers = Object.assign({}, this._authHeaders(), init.headers || {});
-    return fetch(this.url + path, init).then(function (r) {
-      return r.text().then(function (txt) {
-        if (r.status === 401 && self.session && self.session.refresh_token) {
-          return self.refresh().then(function () { return self._request(path, init); });
-        }
-        if (!r.ok) {
-          var msg = txt;
-          try { var j = JSON.parse(txt); msg = j.message || j.hint || j.error_description || txt; } catch (e) {}
-          var err = new Error('HTTP ' + r.status + ': ' + msg);
-          err.status = r.status;
-          throw err;
-        }
-        if (!txt) return null;
-        try { return JSON.parse(txt); } catch (e) { return txt; }
-      });
-    });
+  SupabaseClient.prototype._request = async function(path, init, retried) {
+    init=init||{};
+    var opts=Object.assign({},init,{headers:Object.assign({},init.headers||{},this._authHeaders())});
+    var abort=new AbortController(), timer=setTimeout(function(){abort.abort();},15000);
+    opts.signal=abort.signal;
+    try {
+      var r=await fetch(this.url+path,opts), txt=await r.text();
+      if(r.status===401 && !retried && this.session && this.session.refresh_token) {
+        this.loadSession();
+        if(opts.headers.Authorization===this._authHeaders().Authorization) await this.refresh();
+        return this._request(path,init,true);
+      }
+      var out=null;
+      if(txt) { try { out=JSON.parse(txt); } catch(e) { out=txt; } }
+      if(!r.ok) {
+        var error=new Error((out && (out.message||out.error_description))||('HTTP '+r.status));
+        error.status=r.status; error.code=out&&out.code; throw error;
+      }
+      return out;
+    } finally { clearTimeout(timer); }
   };
 
   POS.SupabaseClient = SupabaseClient;

@@ -70,12 +70,14 @@
     State.customers = res[3]; State.payments = res[4]; State.shifts = res[5];
     var meta = res[6] || {};
     State.settings = Object.assign({
-      shopName: 'بقالة', cashierName: 'كاشير ١', currency: 'ج.م', phone: '',
+      shopName: 'بقالة', cashierName: sharedMode() ? '' : 'كاشير ١', currency: 'ج.م', phone: '',
       lowStock: 5, expiryDays: 30, seeded: false, counter: 1000
     }, meta.settings || {});
     State.meta = meta;
-    State.shift = State.shifts.filter(function (s) { return !s.closedAt; })[0] || null;
+    State.shift = State.shifts.filter(function (s) { return !s.closedAt && (!sharedMode() || s.deviceId === Store.adapter.deviceId); }).sort(function(a,b){return b.openedAt-a.openedAt;})[0] || null;
   }
+
+  function sharedMode() { var st = syncState(); return !!(st && st.signedIn); }
 
   async function saveMeta(patch) {
     State.meta = Object.assign({}, State.meta, patch);
@@ -83,7 +85,7 @@
   }
   async function saveSettings(patch) {
     State.settings = Object.assign({}, State.settings, patch);
-    await saveMeta({ settings: State.settings });
+    await saveMeta({ settings: sharedMode() ? patch : State.settings });
   }
 
   /* ---------------- seeding ---------------- */
@@ -497,19 +499,36 @@
         opts.customerId = sel.value;
         opts.customerName = sel.options[sel.selectedIndex].textContent.split(' — ')[0];
       }
-      commitSale(opts);
+      var button = $('#confirmPay');
+      button.disabled = true;
+      commitSale(opts).catch(function(e){ toast(e.message); }).finally(function(){ button.disabled = false; });
     });
     var nc = $('#newCustomerFromPay');
     if (nc) nc.addEventListener('click', function () { openCustomerSheet(null, true); });
   }
 
+  var defaultCashiers=['كاشير ١','كاشير ٢','كاشير ٣'];
+  function cashierNames() { return State.settings.cashierNames || defaultCashiers; }
+  function activeCashier() { return State.shift ? State.shift.cashier : State.settings.cashierName; }
+  function requireCashier() {
+    if (!sharedMode() || activeCashier()) return true;
+    closeSheet(); switchView('more'); $('#sharedCashier').focus(); toast('اختار اسم الكاشير من القائمة الأول');
+    return false;
+  }
   async function commitSale(opts) {
+    if (!requireCashier()) return;
     var t = cartTotals();
     if (!t.qty) return;
-    State.settings.counter = (State.settings.counter || 1000) + 1;
+    if (State.cart.some(function(l){var p=findProduct(l.productId);return !p || inCartBase(l.productId)>Number(p.stock)+1e-9;})) {
+      toast('الكمية المتاحة اتغيرت. راجع السلة قبل حفظ الفاتورة.');
+      return;
+    }
+    var now = Date.now();
+    var shared = sharedMode();
+    if (!shared) State.settings.counter = (State.settings.counter || 1000) + 1;
     var sale = {
-      id: uid('sale'), no: State.settings.counter, ts: Date.now(),
-      shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName,
+      id: uid('sale'), no: shared ? Store.adapter.receiptNumber(now) : State.settings.counter, ts: now,
+      shiftId: State.shift ? State.shift.id : null, cashier: activeCashier(),
       items: State.cart.map(function (l) {
         return {
           productId: l.productId, name: l.name, qty: l.qty, price: l.price,
@@ -523,18 +542,19 @@
       customerId: opts.customerId || null, customerName: opts.customerName || '',
       note: opts.note || ''
     };
-    await Store.applyStockDelta(sale.items.map(function (i) {
+    if (!shared) await Store.applyStockDelta(sale.items.map(function (i) {
       return { productId: i.productId, qty: -(i.qty * (i.factor || 1)) };
     }));
     await Store.put('sales', sale);
-    if (opts.method === 'credit' && opts.customerId) {
+    if (!shared && opts.method === 'credit' && opts.customerId) {
       var c = State.customers.filter(function (x) { return x.id === opts.customerId; })[0];
       if (c) {
         c.balance = Math.round(((c.balance || 0) + sale.total) * 100) / 100;
         await Store.localPut('customers', c);   /* الرصيد بيتحسب في السيرفر كمان */
       }
     }
-    await saveMeta({ settings: State.settings });
+    if (!shared) await saveMeta({ settings: State.settings });
+    if (shared) toast('الفاتورة محفوظة على الجهاز، وهتتزامن تلقائيًا');
     State.cart = [];
     await reload();
     closeSheet();
@@ -591,7 +611,8 @@
 
   function productStatus(p) {
     var out = [];
-    if (p.stock <= 0) out.push('<span class="badge out">خلص</span>');
+    if (p.stock < 0) out.push('<span class="badge out">عجز مخزون</span>');
+    else if (p.stock === 0) out.push('<span class="badge out">خلص</span>');
     else if (p.stock <= (p.minStock || 0)) out.push('<span class="badge low">قليل</span>');
     if (p.expiry) {
       var days = Math.ceil((new Date(p.expiry + 'T00:00:00').getTime() - startOfDay()) / 864e5);
@@ -600,17 +621,17 @@
     }
     return out.join('');
   }
-  function stockValue(p) { return (p.stock || 0) * (p.buyPrice || 0); }
+  function stockValue(p) { return Math.max(0,p.stock || 0) * (p.buyPrice || 0); }
 
 
   function renderStockSummary(list, q) {
     var buy = 0, sell = 0, qty = 0;
     list.forEach(function (p) {
-      buy += (p.buyPrice || 0) * (p.stock || 0);
-      sell += (p.sellPrice || 0) * (p.stock || 0);
+      buy += stockValue(p);
+      sell += (p.sellPrice || 0) * Math.max(0,p.stock || 0);
       qty += (p.stock || 0);
     });
-    var names = { all: 'كل الأصناف', low: 'قليل المخزون', out: 'اللي خلص', expiry: 'قرب ينتهي', dead: 'مش بيتحرك' };
+    var names = { all: 'كل الأصناف', negative: 'عجز المخزون', low: 'قليل المخزون', out: 'اللي خلص', expiry: 'قرب ينتهي', dead: 'مش بيتحرك' };
     var scope = names[State.stockFilter] || 'كل الأصناف';
     var profit = sell - buy;
     $('#stockSummary').innerHTML =
@@ -625,7 +646,7 @@
   }
 
   function renderStock() {
-    var chips = [['all', 'الكل'], ['low', 'قليل المخزون'], ['out', 'خلص'], ['expiry', 'قرب ينتهي'], ['dead', 'مش بيتحرك']];
+    var chips = [['all', 'الكل'], ['negative','عجز المخزون'], ['low', 'قليل المخزون'], ['out', 'خلص'], ['expiry', 'قرب ينتهي'], ['dead', 'مش بيتحرك']];
     $('#stockChips').innerHTML = chips.map(function (c) {
       return '<button class="chip' + (State.stockFilter === c[0] ? ' on' : '') + '" data-filter="' + c[0] + '">' + c[1] + '</button>';
     }).join('');
@@ -640,6 +661,7 @@
     var list = State.products.filter(function (p) {
       if (q && !((p.name || '').toLowerCase().indexOf(q) >= 0 ||
         (p.barcode || '').indexOf(q) >= 0 || (p.category || '').toLowerCase().indexOf(q) >= 0)) return false;
+      if (State.stockFilter === 'negative') return p.stock < 0;
       if (State.stockFilter === 'low') return p.stock > 0 && p.stock <= (p.minStock || 0);
       if (State.stockFilter === 'out') return p.stock <= 0;
       if (State.stockFilter === 'expiry') {
@@ -771,8 +793,12 @@
         id: p.id || uid('p'), stock: oldStock,
         sort: p.sort || State.products.length, updatedAt: Date.now()
       });
-      await Store.put('products', doc);
-      if (delta !== 0) await Store.adjustStock(doc.id, delta);
+      if (sharedMode()) {
+        await Store.adapter.saveProduct(doc, product, delta);
+      } else {
+        await Store.put('products', doc);
+        if (delta !== 0) await Store.adjustStock(doc.id, delta);
+      }
       await reload(); renderAll(); closeSheet();
       toast(product ? 'تم تعديل الصنف' : 'تمت إضافة الصنف');
     });
@@ -1074,6 +1100,11 @@
         id: c.id || uid('c'), name: name, phone: $('#cPhone').value.trim(),
         balance: parseFloat($('#cBal').value || 0) || 0, note: $('#cNote').value.trim(), updatedAt: Date.now()
       });
+      if (sharedMode()) {
+        doc._balanceBase = Number(c.balance)||0;
+        doc._balanceTouched = !c.id || doc.balance !== doc._balanceBase;
+        doc._editBase = c.id ? c : null;
+      }
       await Store.put('customers', doc);
       await reload(); renderAll(); closeSheet();
       toast('تم الحفظ');
@@ -1088,6 +1119,7 @@
     State.sales.forEach(function (s) {
       if (s.customerId === id) lines.push({ ts: s.ts, label: 'فاتورة آجل #' + s.no, amount: s.total });
     });
+    State.returns.forEach(function(r){ if(r.refundMethod === 'credit' && r.customerId === id) lines.push({ts:r.ts,label:'مرتجع آجل #'+r.saleNo,amount:-r.total}); });
     State.payments.forEach(function (p) {
       if (p.customerId === id) lines.push({ ts: p.ts, label: 'دفعة (' + (p.method === 'wallet' ? 'محفظة' : 'كاش') + ')', amount: -p.amount });
     });
@@ -1145,14 +1177,17 @@
       });
     });
     $('#paySave').addEventListener('click', async function () {
-      var amt = parseFloat($('#payAmt').value || 0) || 0;
+      if (!requireCashier()) return;
+      var amt = round2(parseFloat($('#payAmt').value || 0) || 0);
       if (amt <= 0) { toast('اكتب المبلغ'); return; }
       await Store.put('payments', {
         id: uid('pay'), ts: Date.now(), customerId: c.id, customerName: c.name,
-        amount: amt, method: method, shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName
+        amount: amt, method: method, shiftId: State.shift ? State.shift.id : null, cashier: activeCashier()
       });
-      c.balance = Math.round((customerBalance(c) - amt) * 100) / 100;
-      await Store.localPut('customers', c);
+      if (!sharedMode()) {
+        c.balance = Math.round((customerBalance(c) - amt) * 100) / 100;
+        await Store.localPut('customers', c);
+      }
       await reload(); renderAll();
       openCustomerDetail(c.id);
       toast('تم تسجيل الدفعة');
@@ -1203,7 +1238,7 @@
       '<div class="sheet-head"><h3>فتح وردية</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
       (active ? '<p class="tiny" style="margin-top:0;color:var(--warn)">فيه وردية مفتوحة (' + esc(active.cashier) + '). لو فتحت واحدة جديدة، القديمة هتتقفل عند نفس وقت البداية الجديد.</p>' : '') +
-      '<div class="field"><label>اسم الكاشير</label><input id="shCashier" value="' + esc(State.settings.cashierName) + '" /></div>' +
+      '<div class="field"><label>اسم الكاشير</label><input id="shCashier" ' + (sharedMode() ? 'readonly ' : '') + 'value="' + esc(State.settings.cashierName) + '" /></div>' +
       '<div class="field"><label>وقت بداية الوردية</label><input id="shStart" type="datetime-local" value="' + nowVal + '" /></div>' +
       '<div class="quick-amt" style="margin-bottom:10px">' +
       '<button data-start="now">الآن</button>' +
@@ -1225,7 +1260,8 @@
       });
     });
     $('#shOpen').addEventListener('click', async function () {
-      var cashier = $('#shCashier').value.trim() || State.settings.cashierName || 'كاشير';
+      if (!requireCashier()) return;
+      var cashier = sharedMode() ? State.settings.cashierName : ($('#shCashier').value.trim() || State.settings.cashierName || 'كاشير');
       var startVal = $('#shStart').value;
       var startedAt = startVal ? new Date(startVal).getTime() : Date.now();
       if (!startedAt || isNaN(startedAt)) startedAt = Date.now();
@@ -1239,7 +1275,7 @@
         await Store.put('shifts', prev);
       }
       await Store.put('shifts', {
-        id: uid('shift'), cashier: cashier, openedAt: startedAt, openingCash: opening,
+        id: uid('shift'), deviceId: sharedMode() ? Store.adapter.deviceId : null, cashier: cashier, openedAt: startedAt, openingCash: opening,
         closedAt: null, countedCash: null, expectedCash: null, diff: null
       });
       await saveSettings({ cashierName: cashier });
@@ -1361,6 +1397,7 @@
     if (!x) return;
     var t = shiftTotals(x);
     var open = !x.closedAt;
+    var canClose = open && (!sharedMode() || x.deviceId === Store.adapter.deviceId);
     openSheet(
       '<div class="sheet-head"><h3>وردية ' + esc(x.cashier) + '</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
@@ -1377,7 +1414,7 @@
       (x.countedCash != null ? '<div class="stats-line"><span>المعدود</span><b>' + money(x.countedCash) + '</b></div>' : '') +
       (x.diff != null ? '<div class="stats-line"><span>الفرق</span><b style="color:' + (Math.abs(x.diff) < 0.01 ? 'var(--ok)' : 'var(--danger)') + '">' + (x.diff > 0 ? '+' : '') + money(x.diff) + '</b></div>' : '') +
       '</div></div>' +
-      '<div class="sheet-foot">' + (open ? '<button class="btn wide" id="sdClose">تقفيل الوردية دي</button>' : '<button class="btn ghost wide" data-close="1">تمام</button>') + '</div>'
+      '<div class="sheet-foot">' + (canClose ? '<button class="btn wide" id="sdClose">تقفيل الوردية دي</button>' : '<button class="btn ghost wide" data-close="1">تمام</button>') + '</div>'
     );
     if (open && $('#sdClose')) $('#sdClose').addEventListener('click', function () {
       if (State.shift && State.shift.id === x.id) { closeSheet(); closeShiftSheet(); }
@@ -1415,11 +1452,13 @@
   }
 
   /* ================= RETURNS ================= */
-  function returnedQty(saleId, productId) {
+  function returnedQty(saleId, productId, idx) {
     var q = 0;
     State.returns.forEach(function (r) {
       if (r.saleId !== saleId) return;
-      (r.items || []).forEach(function (i) { if (i.productId === productId) q += i.qty; });
+      (r.items || []).forEach(function (i) {
+        if (i.lineIndex != null ? i.lineIndex === idx : i.productId === productId) q += i.qty;
+      });
     });
     return q;
   }
@@ -1454,68 +1493,83 @@
       return;
     }
 
-    var items = sale.items.map(function (i) {
-      var avail = i.qty - returnedQty(sale.id, i.productId);
-      return { productId: i.productId, name: i.name, price: i.price, max: avail, qty: 0 };
+    var items = sale.items.map(function (i, idx) {
+      var used = returnedQty(sale.id, i.productId, idx);
+      return { productId:i.productId, name:i.name, price:i.price, factor:i.factor||1,
+        lineIndex:idx, saleQty:i.qty, saleTotal:i.total == null ? round2(i.qty*i.price) : i.total,
+        used:used, max:round3(i.qty-used), qty:0 };
     }).filter(function (i) { return i.max > 0; });
     if (!items.length) { toast('الفاتورة دي مرتجعة بالكامل'); return; }
 
     openSheet(
       '<div class="sheet-head"><h3>مرتجع فاتورة #' + sale.no + '</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
-      '<p class="tiny muted" style="margin-top:0">حدد الكميات الراجعة:</p>' +
+      '<p class="tiny muted" style="margin-top:0">حدد الكميات الراجعة. في الوضع المشترك، استنى التأكيد قبل ما ترد الفلوس.</p>' +
       items.map(function (i, idx) {
         return '<div class="row"><div class="grow"><div class="n">' + esc(i.name) + '</div>' +
           '<div class="m">' + money(i.price) + ' · اتشرى ' + num(i.max) + '</div></div>' +
           '<div class="stepper"><button data-rq="' + idx + '" data-d="-1">−</button>' +
-          '<span class="qty" id="rq' + idx + '">0</span>' +
+          '<input class="qty" id="rq' + idx + '" type="number" inputmode="decimal" step="0.001" min="0" max="' + i.max + '" value="0" aria-label="الكمية المرتجعة" style="width:70px" />' +
           '<button data-rq="' + idx + '" data-d="1">+</button></div></div>';
       }).join('') +
       '<div class="field" style="margin-top:10px"><label>سبب الإرجاع</label><select id="retReason">' +
       '<option>تالف / بايظ</option><option>تاريخ انتهاء قريب</option><option>خطأ في الصنف</option>' +
       '<option>العميل غيّر رأيه</option><option>خطأ في السعر</option><option>سبب تاني</option></select></div>' +
       '<div class="field"><label>طريقة رد الفلوس</label><select id="retRefund">' +
-      '<option value="cash">كاش من الدرج</option><option value="wallet">محفظة</option>' +
-      '<option value="credit">خصم من الآجل (لو الفاتورة آجل)</option><option value="none">بدون رد فلوس (استبدال)</option>' +
+      (sale.method === 'credit' ? '' : '<option value="cash">كاش من الدرج</option><option value="wallet">محفظة</option>') +
+      (sale.method === 'credit' ? '<option value="credit">خصم من الآجل</option>' : '') + '<option value="none">بدون رد فلوس (استبدال)</option>' +
       '</select></div>' +
       '<div class="card" style="text-align:center"><span class="k tiny muted">قيمة المرتجع</span>' +
       '<div class="big-num" id="retTotal">' + money(0) + '</div></div>' +
       '</div><div class="sheet-foot"><button class="btn wide" id="retSave">تأكيد المرتجع</button></div>'
     );
 
-    function total() {
-      var t = 0;
-      items.forEach(function (i) { t += i.qty * i.price; });
-      return Math.round(t * 100) / 100;
+    function lineRefund(i) {
+      return round2(i.saleTotal * (i.used + i.qty) / i.saleQty) - round2(i.saleTotal * i.used / i.saleQty);
     }
+    function total() { return round2(items.reduce(function(sum,i){ return sum + lineRefund(i); },0)); }
+    function showTotal() { $('#retTotal').textContent = money($('#retRefund').value === 'none' ? 0 : total()); }
+    $('#retRefund').addEventListener('change',showTotal);
+    items.forEach(function(i,idx){
+      var inp=$('#rq'+idx);
+      inp.addEventListener('input',function(){ i.qty=round3(Math.min(i.max,Math.max(0,Number(inp.value)||0))); showTotal(); });
+      inp.addEventListener('blur',function(){ inp.value=i.qty; });
+    });
     $$('[data-rq]').forEach(function (b) {
       b.addEventListener('click', function () {
         var i = items[Number(b.dataset.rq)];
         var next = i.qty + Number(b.dataset.d);
         if (next < 0) next = 0;
-        if (next > i.max) { toast('أقصى كمية ' + num(i.max)); return; }
-        i.qty = next;
-        $('#rq' + b.dataset.rq).textContent = num(next);
-        $('#retTotal').textContent = money(total());
+        i.qty = round3(Math.min(i.max,next));
+        $('#rq' + b.dataset.rq).value = i.qty;
+        showTotal();
       });
     });
     $('#retSave').addEventListener('click', async function () {
+      if (!requireCashier()) return;
       var t = total();
-      if (t <= 0) { toast('حدد كمية'); return; }
+      if (!items.some(function(i){return i.qty>0;})) { toast('حدد كمية'); return; }
       var refund = $('#retRefund').value;
       var ret = {
         id: uid('ret'), ts: Date.now(), saleId: sale.id, saleNo: sale.no,
-        shiftId: State.shift ? State.shift.id : null, cashier: State.settings.cashierName,
-        reason: $('#retReason').value, refundMethod: refund, total: t,
+        shiftId: State.shift ? State.shift.id : null, cashier: activeCashier(),
+        reason: $('#retReason').value, refundMethod: refund, total: refund === 'none' ? 0 : t, customerId: sale.customerId || null,
         items: items.filter(function (i) { return i.qty > 0; }).map(function (i) {
-          return { productId: i.productId, name: i.name, qty: i.qty, price: i.price };
+          return { productId:i.productId, name:i.name, qty:i.qty, price:i.price, factor:i.factor, lineIndex:i.lineIndex, total:round2(lineRefund(i)) };
         })
       };
-      await Store.applyStockDelta(ret.items.map(function (i) {
-        return { productId: i.productId, qty: i.qty };
-      }));
-      await Store.put('returns', ret);
-      if (refund === 'credit' && sale.customerId) {
+      var btn = $('#retSave'), shared = sharedMode();
+      btn.disabled = true;
+      try {
+        if (!shared) await Store.applyStockDelta(ret.items.map(function(i){return {productId:i.productId,qty:i.qty*i.factor};}));
+        await Store.put('returns', ret);
+      } catch(e) {
+        btn.disabled = false;
+        toast(e.message);
+        if (shared) { await reload(); openReturnSheet(sale); }
+        return;
+      }
+      if (!shared && refund === 'credit' && sale.customerId) {
         var c = State.customers.filter(function (x) { return x.id === sale.customerId; })[0];
         if (c) {
           c.balance = Math.round((customerBalance(c) - t) * 100) / 100;
@@ -1833,30 +1887,39 @@
     if (!st.signedIn) {
       box.innerHTML = '<span class="k tiny muted">وضع التشغيل</span>' +
         '<div style="font-weight:800;font-size:15px;margin:2px 0 6px;color:var(--danger)">مش داخل</div>' +
-        '<p class="tiny muted" style="margin:0 0 10px">سجّل دخول مرة واحدة على الجهاز ده عشان تشتغل مع باقي الموبايلات على نفس المخزون.</p>' +
+        '<p class="tiny muted" style="margin:0 0 10px">الوضع المحلي شغال لوحده من غير نت. للبيانات المشتركة، سجّل بحساب الكاشير. البيانات المحلية بتفضل منفصلة ومش بتترفع تلقائيًا.</p>' +
         '<button class="btn wide" id="signInBtn">تسجيل الدخول للمحل</button>';
-      $('#signInBtn').addEventListener('click', openSignInSheet);
+      $('#signInBtn').addEventListener('click',function(){openSignInSheet(false);});
       return;
     }
     var user = Store.adapter.client.user();
     var pend = st.pending || 0;
     box.innerHTML = '<span class="k tiny muted">وضع التشغيل</span>' +
-      '<div style="font-weight:800;font-size:15px;margin:2px 0 2px;color:var(--ok)">متصل بالمحل</div>' +
+      '<div style="font-weight:800;font-size:15px;margin:2px 0 2px;color:' + (st.online ? 'var(--ok)' : 'var(--warn)') + '">' + (st.online ? 'المحل المشترك' : 'المحل المشترك · بدون نت') + '</div>' +
       '<div class="tiny muted" style="margin-bottom:8px">' + esc(user && user.email ? user.email : '') + '</div>' +
       '<div class="stats-line"><span>عمليات مستنية المزامنة</span><b style="color:' + (pend ? 'var(--warn)' : 'var(--ok)') + '">' + pend + '</b></div>' +
-      '<div class="stats-line"><span>آخر مزامنة</span><b>' + (st.lastPush ? arTime(st.lastPush) : '—') + '</b></div>' +
+      '<div class="stats-line"><span>آخر مزامنة</span><b>' + (st.lastPull ? arTime(st.lastPull) : '—') + '</b></div>' +
       (st.error ? '<div class="stats-line"><span>آخر خطأ</span><b style="color:var(--danger);font-size:11px">' + esc(st.error).slice(0, 60) + '</b></div>' : '') +
+      (st.issues.length ? '<div class="stats-line"><span>عمليات محتاجة مراجعة</span><b style="color:var(--danger)">' + st.issues.length + '</b></div>' +
+        st.issues.slice(-3).map(function(x){return '<p class="tiny muted">'+esc(x.error)+'</p>';}).join('') +
+        '<button class="btn soft wide" id="issueExportBtn">احفظ نسخة من العمليات للمراجعة</button>' : '') +
       '<div style="display:flex;gap:8px;margin-top:10px">' +
       '<button class="btn soft" id="syncNowBtn" style="flex:1">مزامنة الآن</button>' +
       '<button class="btn ghost" id="signOutBtn" style="flex:1">خروج</button></div>';
+    var issueBtn = $('#issueExportBtn');
+    if (issueBtn) issueBtn.addEventListener('click',function(){
+      var link=document.createElement('a');
+      link.href=URL.createObjectURL(new Blob([JSON.stringify(Store.adapter.issueBackup(),null,2)],{type:'application/json'}));
+      link.download='dakkana-sync-review.json'; link.click(); setTimeout(function(){URL.revokeObjectURL(link.href);},1000);
+    });
     $('#syncNowBtn').addEventListener('click', function () {
       toast('بجاري المزامنة…');
-      Store.adapter.syncNow().then(function () { renderOnlineCard(); toast('تمت المزامنة'); })
+      Store.adapter.syncNow().then(function () { renderOnlineCard(); toast(syncState().issues.length ? 'في عمليات لسه محتاجة مراجعة' : 'تمت المزامنة'); })
         .catch(function (e) { toast(e.message || 'فشلت المزامنة'); renderOnlineCard(); });
     });
     $('#signOutBtn').addEventListener('click', function () {
-      openConfirm('خروج من المحل؟', 'البيانات اللي على الجهاز هتفضل موجودة، بس مش هتتزامن لحد ما تدخل تاني.', function () {
-        Store.adapter.signOut().then(function () { renderAll(); });
+      openConfirm('الرجوع للوضع المحلي؟', 'بيانات المحل المشتركة والحركات اللي مستنية هتفضل محفوظة لحسابك، لكن المزامنة هتقف لحد ما تدخل تاني. الوضع المحلي بياناته منفصلة.', function () {
+        Store.adapter.signOut().then(async function () { State.cart = []; await reload(); renderAll(); });
       });
     });
   }
@@ -1868,10 +1931,9 @@
       '<div class="sheet-body">' +
       '<p class="tiny muted" style="margin-top:0">' + (firstRun
         ? 'التطبيق متظبط على قاعدة أونلاين. سجّل دخول مرة واحدة على الجهاز ده.'
-        : 'اكتب بيانات الدخول اللي عملتها في Supabase، وكود المحل أول مرة بس.') + '</p>' +
+        : 'اكتب حساب الكاشير اللي اتضاف للمحل.') + '</p>' +
       '<div class="field"><label>الإيميل</label><input id="liEmail" type="email" autocomplete="username" inputmode="email" /></div>' +
       '<div class="field"><label>الباسورد</label><input id="liPass" type="password" autocomplete="current-password" /></div>' +
-      '<div class="field"><label>كود المحل (أول مرة بس)</label><input id="liCode" autocapitalize="none" placeholder="٨ حروف" /></div>' +
       '<div id="liErr" class="tiny" style="color:var(--danger);min-height:18px"></div>' +
       '</div>' +
       '<div class="sheet-foot"><button class="btn wide" id="liGo">دخول</button></div>'
@@ -1879,11 +1941,12 @@
     $('#liGo').addEventListener('click', function () {
       var email = $('#liEmail').value.trim();
       var pass = $('#liPass').value;
-      var code = $('#liCode').value.trim();
       if (!email || !pass) { $('#liErr').textContent = 'اكتب الإيميل والباسورد'; return; }
       var btn = $('#liGo');
       btn.disabled = true; btn.textContent = 'بيدخل…';
-      Store.adapter.signIn(email, pass, code).then(function () {
+      Store.adapter.signIn(email, pass).then(async function () {
+        State.cart = [];
+        await reload();
         closeSheet();
         renderAll();
         toast('تم الدخول — المزامنة شغالة');
@@ -1897,11 +1960,25 @@
   function renderSettings() {
     $('#setShop').value = State.settings.shopName || '';
     $('#setCashier').value = State.settings.cashierName || '';
+    var shared=sharedMode();
+    $('#localCashierField').classList.toggle('hidden',shared);
+    $('#sharedCashierField').classList.toggle('hidden',!shared);
+    $('#cashierListField').classList.toggle('hidden',!shared);
+    var names=cashierNames().slice();
+    if(State.settings.cashierName && !names.includes(State.settings.cashierName)) names.push(State.settings.cashierName);
+    $('#sharedCashier').replaceChildren(new Option('اختار اسم الكاشير',''));
+    names.forEach(function(name){$('#sharedCashier').add(new Option(name,name));});
+    $('#sharedCashier').value=State.settings.cashierName||'';
+    $('#sharedCashier').disabled=!!State.shift;
+    $('#cashierList').value=cashierNames().join('، ');
     $('#setPhone').value = State.settings.phone || '';
     $('#setLow').value = State.settings.lowStock;
     $('#setExp').value = State.settings.expiryDays;
-    $('#storageMode').textContent = Store.mode() === 'supabase' ? 'قاعدة أونلاين (Supabase)' : 'الجهاز (بدون نت)';
-    if ($('#adapterMode')) $('#adapterMode').textContent = Store.mode() === 'supabase' ? 'Supabase (أونلاين)' : 'محلية (localStorage)';
+    $('#storageMode').textContent = sharedMode() ? 'المحل المشترك' : 'الجهاز (بدون نت)';
+    if ($('#adapterMode')) $('#adapterMode').textContent = sharedMode() ? 'مخزون ومبيعات مشتركة' : 'بيانات الجهاز ده فقط';
+    $('#backupNote').textContent = sharedMode() ? 'التصدير يشمل البيانات المشتركة المتاحة على الجهاز. الاستيراد والمسح للوضع المحلي فقط.' : 'البيانات في الوضع المحلي على الجهاز ده لوحده. صدّر نسخة احتياطية بصورة منتظمة.';
+    $('#resetBtn').disabled = sharedMode();
+    $('#importBtn').disabled = sharedMode();
     $('#statProducts').textContent = State.products.length;
     $('#statSales').textContent = State.sales.length;
     renderOnlineCard();
@@ -1965,8 +2042,23 @@
     if (name === 'more') { renderShiftCard(); renderSettings(); }
   }
 
+  function paintSyncAlert() {
+    var cacheState = syncState();
+    var negative=sharedMode() ? State.products.filter(function(p){return p.stock<0;}).length : 0;
+    var warnings=[];
+    if(sharedMode()) {
+      if(cacheState.issues.length) warnings.push('عمليات محتاجة مراجعة من «المزيد»');
+      if(negative) warnings.push('عجز مخزون في ' + negative + ' صنف');
+      if(cacheState.pending) warnings.push(cacheState.pending + ' عملية مستنية المزامنة');
+      else if(!cacheState.online) warnings.push('مفيش نت. الفواتير بتتحفظ على الجهاز.');
+    }
+    $('#syncAlert').textContent=warnings.join(' · ');
+    $('#syncAlert').classList.toggle('hidden', !$('#syncAlert').textContent);
+  }
+
   function renderAll() {
     $('#shopName').textContent = State.settings.shopName || 'المحل';
+    paintSyncAlert();
     $('#cashierLine').textContent = (State.shift ? State.shift.cashier : State.settings.cashierName || 'كاشير') +
       (State.shift ? ' · وردية مفتوحة' : ' · بدون وردية');
     renderQuick(); renderCart();
@@ -2044,15 +2136,25 @@
 
     $('#stockSearch').addEventListener('input', renderStock);
     $('#creditSearch').addEventListener('input', renderCredit);
+    $('#sharedCashier').addEventListener('change',async function(e){
+      await saveSettings({cashierName:e.target.value});
+      await reload(); renderAll();
+    });
     $('#saveSettings').addEventListener('click', async function () {
-      await saveSettings({
+      var chosen=sharedMode() ? $('#sharedCashier').value : ($('#setCashier').value.trim()||'كاشير');
+      var names=Array.from(new Set($('#cashierList').value.split(/[,،]/).map(function(v){return v.trim();}).filter(Boolean))).slice(0,20);
+      if(sharedMode() && !names.length) { toast('اكتب اسم كاشير واحد على الأقل'); return; }
+      if(sharedMode() && !State.shift && chosen && !names.includes(chosen)) { toast('احفظ القائمة واختار اسم جديد للكاشير'); chosen=''; }
+      var patch={
         shopName: $('#setShop').value.trim() || 'المحل',
-        cashierName: $('#setCashier').value.trim() || 'كاشير',
+        cashierName: chosen,
         phone: $('#setPhone').value.trim(),
         lowStock: parseFloat($('#setLow').value || 5) || 5,
         expiryDays: parseFloat($('#setExp').value || 30) || 30
-      });
-      if (State.shift) { State.shift.cashier = State.settings.cashierName; await Store.put('shifts', State.shift); }
+      };
+      if (sharedMode()) patch.cashierNames=names;
+      await saveSettings(patch);
+      if (!sharedMode() && State.shift) { State.shift.cashier = State.settings.cashierName; await Store.put('shifts', State.shift); }
       await reload(); renderAll();
       toast('تم حفظ الإعدادات');
     });
@@ -2077,20 +2179,28 @@
       var cfg = window.POS_CONFIG || {};
       if (cfg.supabaseUrl && cfg.supabaseAnonKey && POSStore.SupabaseClient && POSStore.SyncAdapter) {
         var client = new POSStore.SupabaseClient({ url: cfg.supabaseUrl, key: cfg.supabaseAnonKey });
-        await Store.use(new POSStore.SyncAdapter(new POSStore.LocalAdapter(), client));
+        var adapter = new POSStore.SyncAdapter(new POSStore.LocalAdapter(), client);
+        await Store.use(adapter);
+        adapter.onChange = async function (dataChanged) {
+          if (!window.POSApp) return;
+          if (dataChanged) {
+            await reload();
+            var fields = ['setShop','setCashier','sharedCashier','cashierList','setPhone','setLow','setExp'];
+            var editing = fields.includes(document.activeElement && document.activeElement.id);
+            var draft = editing ? fields.map(function(id){return $('#'+id).value;}) : null;
+            renderAll();
+            if (draft) fields.forEach(function(id,i){$('#'+id).value=draft[i];});
+          } else { renderOnlineCard(); paintSyncAlert(); }
+        };
       } else {
         await Store.use(new POSStore.LocalAdapter());
       }
       await reload();
-      await seedIfEmpty();
+      if (!sharedMode()) await seedIfEmpty();
       await reload();
       bindEvents();
       renderAll();
       switchView('sale');
-      var st = syncState();
-      if (st && !st.signedIn) {
-        setTimeout(function () { openSignInSheet(true); }, 500);
-      }
       window.POSApp = { State: State, receiptHTML: receiptHTML, printReceipt: printReceipt, Store: Store, refresh: renderAll };
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('sw.js').catch(function () {});
@@ -2102,6 +2212,7 @@
     }
   }
 
+  window.addEventListener('unhandledrejection',function(e){ if(e.reason && e.reason.message) toast(e.reason.message); });
   window.addEventListener('online', function () { toast('رجع النت'); });
   window.addEventListener('offline', function () { toast('مفيش نت — التطبيق شغال عادي'); });
   document.addEventListener('DOMContentLoaded', boot);

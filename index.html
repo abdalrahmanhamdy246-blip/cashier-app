@@ -288,7 +288,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
       <img class="logo" src="icon-192.png" alt="دكانة" style="object-fit:cover;background:none" />
       <div style="min-width:0">
         <div class="shop" id="shopName">بقالة</div>
-        <div class="sub" id="cashierLine">كاشير</div>
+        <div class="sub" id="cashierLine">كاشير</div><div class="sub hidden" id="syncAlert" role="status" style="color:var(--warn)"></div>
       </div>
     </div>
     <button class="shift-pill" id="shiftPill">الوردية</button>
@@ -365,7 +365,9 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
       <div class="section-head"><span>إعدادات المحل</span></div>
       <div class="card">
         <div class="field"><label>اسم المحل</label><input id="setShop" /></div>
-        <div class="field"><label>اسم الكاشير على الجهاز ده</label><input id="setCashier" /></div>
+        <div class="field" id="localCashierField"><label for="setCashier">اسم الكاشير على الجهاز ده</label><input id="setCashier" /></div>
+        <div class="field hidden" id="sharedCashierField"><label for="sharedCashier">اختار الكاشير على الجهاز ده</label><select id="sharedCashier"></select></div>
+        <div class="field hidden" id="cashierListField"><label for="cashierList">أسماء الكاشير على كل الأجهزة (افصل بينهم بفاصلة)</label><input id="cashierList" maxlength="200" /></div>
         <div class="field"><label>تليفون المحل (للطباعة)</label><input id="setPhone" inputmode="tel" /></div>
         <div class="field2">
           <div class="field"><label>حد التنبيه للمخزون</label><input id="setLow" type="number" min="0" /></div>
@@ -375,8 +377,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
       </div>
       <div class="section-head"><span>النسخ الاحتياطي</span></div>
       <div class="card">
-        <p class="tiny muted" style="margin-top:0">البيانات متخزنة على الجهاز ده. اعمل نسخة كل يوم آخر اليوم.
-        عشان تشتغل بأكتر من كاشير على أكتر من جهاز، لازم قاعدة بيانات أونلاين — الكود جاهز لها.</p>
+        <p class="tiny muted" id="backupNote" style="margin-top:0"></p>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn soft" id="exportBtn">تصدير نسخة</button>
           <button class="btn ghost" id="importBtn">استيراد نسخة</button>
