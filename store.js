@@ -51,7 +51,8 @@
     try {
       global.localStorage.setItem(this.storageKey, JSON.stringify(this._db));
     } catch (e) {
-      console.warn('تعذر الحفظ على الجهاز (المساحة ممتلئة؟)', e);
+      this.init();
+      throw new Error('تعذر الحفظ على الجهاز. راجع المساحة المتاحة وحاول تاني.');
     }
     var subs = this._subs.slice();
     for (var i = 0; i < subs.length; i++) { try { subs[i](); } catch (e) {} }
@@ -109,6 +110,30 @@
     this._flush();
     return Promise.resolve(true);
   };
+  LocalAdapter.prototype.commitMovement = async function(c,doc) {
+    var next=JSON.parse(JSON.stringify(this._db));
+    if(next[c].some(function(row){return row.id===doc.id;})) return doc;
+    var deltaDebt=0;
+    if(c==='sales'||c==='returns'){
+      doc.items.forEach(function(i){
+        var p=next.products.find(function(row){return row.id===i.productId;});
+        if(p) p.stock=Math.round((p.stock+i.qty*(i.factor||1)*(c==='sales'?-1:1))*1000)/1000;
+      });
+      if(c==='sales'){
+        next.meta.settings=Object.assign({},next.meta.settings,{counter:doc.no});
+        if(doc.method==='credit') deltaDebt=doc.total;
+      }else if(doc.refundMethod==='credit') deltaDebt=-doc.total;
+    }else if(c==='payments') deltaDebt=-doc.amount;
+    if(deltaDebt){
+      var customer=next.customers.find(function(row){return row.id===doc.customerId;});
+      if(!customer) throw new Error('العميل مش موجود');
+      customer.balance=Math.round(((customer.balance||0)+deltaDebt)*100)/100;
+    }
+    next[c].push(doc);
+    this._db=next;
+    this._flush();
+    return doc;
+  };
   LocalAdapter.prototype.localPut = function (c, doc) { return this.put(c, doc); };
   LocalAdapter.prototype.replaceAll = function (c, docs) {
     this._db[c] = (docs || []).slice();
@@ -143,6 +168,7 @@
     all: function (c) { return this.adapter.all(c); },
     get: function (c, id) { return this.adapter.get(c, id); },
     put: function (c, doc) { return this.adapter.put(c, doc); },
+    commitMovement: function(c,doc) { return this.adapter.commitMovement(c,doc); },
     putMany: function (c, docs) { return this.adapter.putMany(c, docs); },
     remove: function (c, id) { return this.adapter.remove(c, id); },
     adjustStock: function (id, delta, buyPrice) { return this.adapter.adjustStock(id, delta, buyPrice); },

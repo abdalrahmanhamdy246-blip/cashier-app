@@ -188,6 +188,9 @@
     checkedSet(key,no);
     return no;
   };
+  SyncAdapter.prototype.commitMovement=function(c,doc) {
+    return this.state.signedIn ? this.put(c,doc) : this.local.commitMovement(c,doc);
+  };
   SyncAdapter.prototype.putMany=async function(c,docs) {
     if(!this.state.signedIn) return this.local.putMany(c,docs);
     for(var i=0;i<docs.length;i++) await this.put(c,docs[i]);

@@ -262,13 +262,14 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 #change-screen .btn{background:#fff;color:#0b3d3a}
 /* ---------- receipt / print ---------- */
 #print-area{display:none}
+#print-area.measure-print{display:block;position:absolute;visibility:hidden;inset-inline-start:0;inset-block-start:0}
 @media print{
-  body{background:#fff}
-  #app,.tabbar,.checkout-bar,#modal-root,#toast{display:none !important}
-  #print-area{display:block !important}
-  @page{size:58mm auto;margin:2mm}
+  html,body{padding:0!important;margin:0!important;background:#fff!important}
+  body > :not(#print-area){display:none!important}
+  #print-area{display:block!important}
+  @page{size:58mm 140mm;margin:2mm}
 }
-.receipt{width:54mm;font-family:"Courier New",monospace;font-size:10px;color:#000;direction:rtl}
+.receipt{width:54mm;font-family:Tahoma,Arial,sans-serif;font-size:10px;color:#000;direction:rtl}
 .receipt h4{font-size:12px;margin:0 0 2px;text-align:center}
 .receipt .c{text-align:center}
 .receipt .hr{border-top:1px dashed #000;margin:4px 0}
@@ -280,6 +281,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 .stats-line{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed var(--line);font-size:13px}
 .stats-line:last-child{border-bottom:0}
 </style>
+<style id="print-page-size"></style>
 </head>
 <body>
 <div id="app">
@@ -393,7 +395,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
         <div class="stats-line"><span>عدد الفواتير</span><b id="statSales">0</b></div>
         <button class="btn danger wide" id="resetBtn" style="margin-top:10px">مسح البيانات والبدء من جديد</button>
       </div>
-      <p class="tiny muted" style="text-align:center;margin:16px 0 30px">دكانة — نسخة ١.٠ · يشتغل بدون نت</p>
+      <p class="tiny muted" style="text-align:center;margin:16px 0 30px">دكانة • إصدار المخزون المشترك · يشتغل بدون نت</p>
     </section>
   </main>
 
@@ -453,6 +455,7 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 <div id="print-area"></div>
 
 <script src="qrcode.js"></script>
+<script defer src="zxing-0.23.0.min.js"></script>
 <script src="config.js"></script>
 <script src="store.js"></script>
 <script src="sync.js"></script>
