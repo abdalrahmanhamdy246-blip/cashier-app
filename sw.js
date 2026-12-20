@@ -1,5 +1,5 @@
 /* Offline app shell. Auth and Supabase requests are never cached. */
-var CACHE='cashier-v10';
+var CACHE='cashier-v11';
 var SHELL=['./','index.html','store.js','app.js','sync.js','config.js','qrcode.js','zxing-0.23.0.min.js',
   'manifest.webmanifest','icon-192.png','icon-512.png','icon-maskable-512.png','apple-touch-icon.png','favicon-32.png'];
 self.addEventListener('install',function(e){

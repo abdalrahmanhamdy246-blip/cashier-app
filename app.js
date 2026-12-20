@@ -234,7 +234,7 @@
     var factor = Number(unit.factor) || 1;
     var stock = Number(product.stock) || 0;
     if (inCartBase(product.id) + qty * factor > stock + 1e-9) {
-      toast('المتاح في المخزون: ' + num(stock) + ' ' + (product.unit || 'قطعة'));
+      toast('المتاح في المخزون: ' + qty3(stock) + ' ' + (product.unit || 'قطعة'));
       return;
     }
     var line = null;
@@ -298,7 +298,7 @@
     openSheet(
       '<div class="sheet-head"><h3>' + esc(product.name) + '</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
-      '<p class="tiny muted" style="margin-top:0">اختار الوحدة — المتاح ' + num(product.stock) + ' ' + esc(product.unit || 'قطعة') + '</p>' +
+      '<p class="tiny muted" style="margin-top:0">اختار الوحدة — المتاح ' + qty3(product.stock) + ' ' + esc(product.unit || 'قطعة') + '</p>' +
       units.map(function (u) {
         return '<button class="row" data-unit="' + esc(u.name) + '" style="width:100%;text-align:right">' +
           '<div class="grow"><div class="n">' + esc(u.name) + '</div>' +
@@ -321,7 +321,7 @@
     openSheet(
       '<div class="sheet-head"><h3>البيع بالوزن — ' + esc(product.name) + '</h3><button class="close" data-close="1">✕</button></div>' +
       '<div class="sheet-body">' +
-      '<p class="tiny muted" style="margin-top:0">سعر الوحدة (' + esc(unit.name) + '): ' + money(price) + ' · المتاح ' + num(product.stock) + ' ' + esc(product.unit || 'قطعة') + '</p>' +
+      '<p class="tiny muted" style="margin-top:0">سعر الوحدة (' + esc(unit.name) + '): ' + money(price) + ' · المتاح ' + qty3(product.stock) + ' ' + esc(product.unit || 'قطعة') + '</p>' +
       '<div class="field2">' +
       '<div class="field"><label>الوزن (' + esc(unit.name) + ')</label><input id="wQty" inputmode="decimal" value="' + (original ? original.qty : 1) + '" /></div>' +
       '<div class="field"><label>أو المبلغ المطلوب</label><input id="wAmt" inputmode="decimal" placeholder="ج.م" /></div>' +
@@ -418,7 +418,7 @@
       return '<button class="tile" data-add="' + esc(p.id) + '">' +
         '<span class="t-name">' + esc(p.name) + '</span>' +
         '<span class="t-price">' + money(p.sellPrice) + '</span>' +
-        '<span class="t-stock">' + (p.stock > 0 ? 'متاح ' + num(p.stock) : 'خلص') + '</span>' +
+        '<span class="t-stock">' + (p.stock > 0 ? 'متاح ' + qty3(p.stock) : 'خلص') + '</span>' +
         '</button>';
     }).join('');
   }
@@ -1507,7 +1507,7 @@
       '<p class="tiny muted" style="margin-top:0">الكمية المرتجعة بتترجع للمخزون. لو الصنف تالف، صحّح الكمية من شاشة المخزون بعد التسجيل. في الوضع المشترك، استنى التأكيد قبل رد الفلوس.</p>' +
       items.map(function (i, idx) {
         return '<div class="row"><div class="grow"><div class="n">' + esc(i.name) + '</div>' +
-          '<div class="m">' + money(i.price) + ' · اتشرى ' + num(i.max) + '</div></div>' +
+          '<div class="m">' + money(i.price) + ' · اتشرى ' + qty3(i.max) + '</div></div>' +
           '<div class="stepper"><button data-rq="' + idx + '" data-d="-1">−</button>' +
           '<input class="qty" id="rq' + idx + '" inputmode="decimal" value="0" aria-label="الكمية المرتجعة" style="width:70px" />' +
           '<button data-rq="' + idx + '" data-d="1">+</button></div></div>';
