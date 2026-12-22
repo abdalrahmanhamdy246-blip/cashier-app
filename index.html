@@ -459,6 +459,120 @@ main{height:calc(100dvh - var(--topbar) - var(--tabbar));overflow:hidden;positio
 <script src="config.js"></script>
 <script src="store.js"></script>
 <script src="sync.js"></script>
+<script>
+/* ---------- أوفلاين: تسجيل عامل الخدمة بدري + مؤشر «الاستخدام من غير نت» ---------- */
+(function () {
+  var CACHE = 'cashier-v12';
+  var NEEDED = ['index.html', 'app.js', 'store.js', 'sync.js', 'config.js', 'qrcode.js'];
+  var LABEL = {
+    ready: 'جاهز ✓',
+    preparing: 'بيتحمّل…',
+    failed: 'مش جاهز — افتحه والنت شغال',
+    unsupported: 'المتصفح مش بيدعمه',
+    insecure: 'محتاج اتصال آمن (https)'
+  };
+  var status = 'preparing', detail = '', tries = 0;
+  window.POSOffline = { status: status, ready: false, retry: null };
+
+  function paint() {
+    var el = document.getElementById('offlineMode');
+    if (!el) return;
+    el.textContent = LABEL[status] || '';
+    el.style.color = status === 'ready' ? 'var(--ok)' : (status === 'failed' ? 'var(--danger)' : 'var(--muted)');
+    if (detail) el.title = detail;
+    var btn = document.getElementById('offlineSaveBtn');
+    if (btn) btn.classList.toggle('hidden', status === 'ready');
+  }
+  function setStatus(s, d) {
+    status = s; detail = d || '';
+    window.POSOffline.status = s;
+    window.POSOffline.ready = (s === 'ready');
+    paint();
+  }
+  function mountRow() {
+    if (document.getElementById('offlineMode')) return;
+    var anchor = document.getElementById('storageMode');
+    var card = anchor && anchor.closest ? anchor.closest('.card') : null;
+    if (!card) return;
+    var row = document.createElement('div');
+    row.className = 'stats-line';
+    row.innerHTML = '<span>الاستخدام من غير نت</span><b id="offlineMode"></b>';
+    var btn = document.createElement('button');
+    btn.className = 'btn soft wide';
+    btn.id = 'offlineSaveBtn';
+    btn.style.margin = '0 0 10px';
+    btn.textContent = 'تحميل التطبيق للاستخدام من غير نت';
+    btn.addEventListener('click', function () {
+      setStatus('preparing');
+      btn.disabled = true;
+      if (window.POSOffline.retry) window.POSOffline.retry();
+      setTimeout(function () { btn.disabled = false; paint(); }, 1500);
+    });
+    var anchor2 = document.getElementById('resetBtn');
+    card.insertBefore(row, anchor2 || null);
+    card.insertBefore(btn, anchor2 || null);
+    paint();
+  }
+  function checkCache() {
+    if (!window.caches) return Promise.resolve(false);
+    return caches.has(CACHE).then(function (has) {
+      if (!has) return false;
+      return caches.open(CACHE).then(function (c) { return c.keys(); }).then(function (keys) {
+        var paths = keys.map(function (r) { return new URL(r.url).pathname.split('/').pop() || 'index.html'; });
+        return NEEDED.every(function (n) { return paths.indexOf(n) !== -1; });
+      });
+    }).catch(function () { return false; });
+  }
+  function askPrecache(reg) {
+    var w = (reg && (reg.active || reg.waiting || reg.installing)) ||
+            (navigator.serviceWorker && navigator.serviceWorker.controller);
+    if (w && w.postMessage) w.postMessage({ type: 'PRECACHE' });
+  }
+  function settle(reg) {
+    return checkCache().then(function (ok) {
+      if (ok) { setStatus('ready'); return; }
+      askPrecache(reg);
+      return new Promise(function (res) { setTimeout(res, 2500); }).then(function () {
+        return checkCache().then(function (ok2) {
+          if (ok2) { setStatus('ready'); return; }
+          setStatus('preparing');
+          tries += 1;
+          setTimeout(function () { settle(reg); }, tries < 6 ? 8000 : 60000);
+        });
+      });
+    });
+  }
+  function start() {
+    mountRow();
+    if (!window.isSecureContext) { setStatus('insecure'); return; }
+    if (!('serviceWorker' in navigator)) { setStatus('unsupported'); return; }
+    setStatus('preparing');
+    navigator.serviceWorker.register('sw.js', { scope: './' }).then(function (reg) {
+      return navigator.serviceWorker.ready.then(function () { return reg; });
+    }).then(function (reg) {
+      window.POSOffline.retry = function () { tries = 0; settle(reg); };
+      settle(reg);
+      setTimeout(function () { settle(reg); }, 4000);
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+    }).catch(function (err) {
+      setStatus('failed', (err && err.message) || '');
+      setTimeout(start, 20000);
+    });
+    if (navigator.serviceWorker && navigator.serviceWorker.addEventListener) {
+      navigator.serviceWorker.addEventListener('message', function (e) {
+        if (e.data && e.data.type === 'PRECACHE_DONE') {
+          checkCache().then(function (ok) { if (ok) setStatus('ready'); });
+        }
+      });
+    }
+    window.addEventListener('online', function () {
+      if (window.POSOffline.ready !== true) { tries = 0; start(); }
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
+})();
+</script>
 <script src="app.js"></script>
 </body>
 </html>
